@@ -1,31 +1,56 @@
 # MNIST Neural Network
 
-Digit recognition on the MNIST dataset — **two approaches**, both with weight saving/loading.
+Digit recognition on the MNIST dataset — **two approaches**, both with weight saving/loading, plus **interaktive Zeichen-Erkennung** und **Training-Visualisierung**.
 
 | Approach | File | Accuracy | Dependencies |
 |---|---|---|---|
-| **MLP** (hand-built) | `mnist_nn.py` | ~85–92 % | numpy only |
+| **MLP** (hand-built) | `mnist_nn.py` | ~85 % | numpy only |
 | **CNN** (Keras) | `keras_cnn.py` | ~99 % | tensorflow |
+| **Zeichnen + Vorhersage** | `draw_predict.py` | — | matplotlib, tensorflow |
 
 ## Quick Start
 
 ```bash
 # 1. MNIST-Daten herunterladen (~11 MB)
-python download_mnist.py
+python3 download_mnist.py
 
 # 2a. MLP trainieren + Gewichte speichern
-python mnist_nn.py train
+python3 mnist_nn.py train
 
 # 2b. CNN trainieren + Modell speichern
-python keras_cnn.py train
+python3 keras_cnn.py train
 
 # Testen
-python mnist_nn.py test
-python keras_cnn.py test
+python3 mnist_nn.py test
+python3 keras_cnn.py test
 
 # Einzelnes Bild vorhersagen
-python mnist_nn.py predict --index 42
-python keras_cnn.py predict --index 42
+python3 mnist_nn.py predict --index 42
+python3 keras_cnn.py predict --index 42
+```
+
+## ✏️ Interaktive Zeichen-Erkennung
+
+Zahl mit der Maus zeichnen und live vorhersagen lassen:
+
+```bash
+# CNN-Vorhersage (schneller, genauer)
+python3 draw_predict.py draw
+
+# MLP-Vorhersage (handgebautes Netz)
+python3 draw_predict.py draw --mlp
+```
+
+- **Links ziehen** = malen
+- **Enter** oder **"Vorhersage"** = Zahl erraten
+- **"Löschen"** = Canvas leeren
+
+## 🎨 Training visualisieren
+
+Zeigt das CNN-Training live: Loss/Accuracy-Charts, Beispielbilder und die Netzwerk-Architektur mit Gewichten:
+
+```bash
+python3 draw_predict.py visualize
 ```
 
 ## MLP — `mnist_nn.py`
