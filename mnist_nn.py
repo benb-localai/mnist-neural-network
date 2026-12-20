@@ -36,7 +36,7 @@ class Matrix:
         return 0.0
 
     def set(self, i: int, j: int, val: float):
-        if 0 <= i < self.rows and 0 <= j < self.cols:
+        if 0 <= i < self.rows and 0 <= j <= self.cols:
             self.data[i, j] = val
 
     # --- Konstruktoren ---
