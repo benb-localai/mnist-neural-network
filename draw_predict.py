@@ -21,9 +21,8 @@ import numpy as np
 import matplotlib
 matplotlib.use("TkAgg")
 import matplotlib.pyplot as plt
-from matplotlib.widgets import Button, TextBox
-from matplotlib.patches import Rectangle, FancyArrowPatch
-from matplotlib.animation import FuncAnimation
+from matplotlib.widgets import Button
+from matplotlib.patches import FancyArrowPatch
 import matplotlib.gridspec as gridspec
 
 # =====================================================================
@@ -31,7 +30,7 @@ import matplotlib.gridspec as gridspec
 # =====================================================================
 
 class DrawingCanvas:
-    """28×28-Zeichenfläche mit Maus."""
+    """28x28-Zeichenflaeche mit Maus."""
 
     def __init__(self, ax, size=28):
         self.size = size
@@ -50,15 +49,10 @@ class DrawingCanvas:
         ax.set_xticks([])
         ax.set_yticks([])
 
-        # Gitter
-        for i in range(size + 1):
-            ax.axhline(i, color="#222222", lw=0.5)
-            ax.axvline(i, color="#222222", lw=0.5)
-
-        # Display-Image
+        # Display-Image (oberste Ebene, damit Klicks ankommen)
         self.display = ax.imshow(
             self.canvas, cmap="gray", vmin=0, vmax=1,
-            interpolation="nearest", origin="upper",
+            interpolation="nearest", origin="upper", zorder=1,
         )
 
         # Maus-Events
@@ -111,7 +105,7 @@ class DrawingCanvas:
         self.fig.canvas.draw_idle()
 
     def to_28x28(self) -> np.ndarray:
-        """Gibt das Bild als (28, 28)-Array zurück."""
+        """Gibt das Bild als (28, 28)-Array zurueck."""
         return self.canvas.copy()
 
 
@@ -124,7 +118,7 @@ def predict_cnn(img_28x28: np.ndarray):
     import tensorflow as tf
     model_path = "mnist_cnn.keras"
     if not os.path.exists(model_path):
-        print("  ✗ mnist_cnn.keras nicht gefunden — erst 'python3 keras_cnn.py train' ausführen")
+        print("  mnist_cnn.keras nicht gefunden - erst 'python3 keras_cnn.py train' ausfuehren")
         return None, None
     model = tf.keras.models.load_model(model_path)
     x = img_28x28.reshape(1, 28, 28, 1).astype("float32")
@@ -138,7 +132,7 @@ def predict_mlp(img_28x28: np.ndarray):
     from mnist_nn import NeuralNetwork, arr_to_num
     weights_path = "weights.npz"
     if not os.path.exists(weights_path):
-        print("  ✗ weights.npz nicht gefunden — erst 'python3 mnist_nn.py train' ausführen")
+        print("  weights.npz nicht gefunden - erst 'python3 mnist_nn.py train' ausfuehren")
         return None, None
     nn = NeuralNetwork.load(weights_path)
     flat = img_28x28.flatten() / 255.0
@@ -155,20 +149,18 @@ def cmd_draw(use_mlp=False):
     model_name = "MLP (numpy)" if use_mlp else "CNN (Keras)"
     print(f"Modus: {model_name}")
 
-    fig = plt.figure(figsize=(10, 6))
+    fig = plt.figure(figsize=(11, 7))
     fig.patch.set_facecolor("#1a1a2e")
+    fig.canvas.manager.set_window_title(f"Ziffern-Erkennung - {model_name}")
 
-    gs = gridspec.GridSpec(2, 2, width_ratios=[1, 1], height_ratios=[3, 1],
-                           hspace=0.3, wspace=0.3)
-
-    # Zeichen-Canvas
-    ax_draw = fig.add_subplot(gs[:, 0])
+    # --- Zeichen-Canvas (links, gross) ---
+    ax_draw = fig.add_axes([0.05, 0.12, 0.42, 0.80])
     canvas = DrawingCanvas(ax_draw)
-    ax_draw.set_title("✏️  Zeichne eine Ziffer (0–9)\nLinks ziehen = malen",
-                       color="white", fontsize=13, pad=10)
+    ax_draw.set_title("Zeichne eine Ziffer (0-9)\nLinks ziehen = malen",
+                      color="white", fontsize=13, pad=10)
 
-    # Vorhersage-Balken
-    ax_pred = fig.add_subplot(gs[0, 1])
+    # --- Vorhersage-Balken (rechts oben) ---
+    ax_pred = fig.add_axes([0.55, 0.35, 0.40, 0.55])
     ax_pred.set_facecolor("#16213e")
     ax_pred.set_title("Vorhersage", color="white", fontsize=13, pad=10)
     bars = ax_pred.barh(range(10), [0] * 10, color="#e94560", alpha=0.8)
@@ -177,24 +169,23 @@ def cmd_draw(use_mlp=False):
     ax_pred.set_xlim(0, 1)
     ax_pred.set_xlabel("Konfidenz", color="white")
     ax_pred.tick_params(colors="white")
-    ax_pred.spines[:].set_color("#333")
-    for label in ax_pred.get_yticklabels():
-        label.set_color("white")
+    for spine in ax_pred.spines.values():
+        spine.set_color("#333")
 
-    # Ergebnis-Text
-    ax_result = fig.add_subplot(gs[1, 1])
+    # --- Ergebnis-Text (rechts unten) ---
+    ax_result = fig.add_axes([0.55, 0.12, 0.40, 0.20])
     ax_result.set_facecolor("#16213e")
     ax_result.axis("off")
     result_text = ax_result.text(0.5, 0.5, "Zeichne eine Ziffer ...",
-                                  ha="center", va="center", fontsize=20,
+                                  ha="center", va="center", fontsize=18,
                                   color="white", transform=ax_result.transAxes)
 
-    # Buttons
-    ax_clear = fig.add_axes([0.55, 0.02, 0.15, 0.06])
-    btn_clear = Button(ax_clear, "🗑  Löschen", color="#e94560", hovercolor="#c81e45")
+    # --- Buttons ---
+    ax_clear = fig.add_axes([0.05, 0.02, 0.18, 0.06])
+    btn_clear = Button(ax_clear, "Loeschen", color="#e94560", hovercolor="#c81e45")
 
-    ax_predict = fig.add_axes([0.73, 0.02, 0.18, 0.06])
-    btn_predict = Button(ax_predict, "🔮  Vorhersage", color="#0f3460", hovercolor="#16213e")
+    ax_predict = fig.add_axes([0.27, 0.02, 0.20, 0.06])
+    btn_predict = Button(ax_predict, "Vorhersage", color="#0f3460", hovercolor="#16213e")
 
     # State
     state = {"prediction": None, "probs": None}
@@ -229,7 +220,7 @@ def cmd_draw(use_mlp=False):
             bar.set_width(0)
             bar.set_color("#e94560")
         result_text.set_text("Zeichne eine Ziffer ...")
-        result_text.set_fontsize(20)
+        result_text.set_fontsize(18)
         result_text.set_color("white")
         fig.canvas.draw_idle()
 
@@ -240,8 +231,8 @@ def cmd_draw(use_mlp=False):
     fig.canvas.mpl_connect("key_press_event",
                            lambda e: do_predict() if e.key in ("enter", "return") else None)
 
-    fig.suptitle(f"Ziffern-Erkennung — {model_name}", color="white", fontsize=15, y=0.98)
-    plt.tight_layout(rect=[0, 0.08, 1, 0.96])
+    fig.suptitle(f"Ziffern-Erkennung - {model_name}", color="white", fontsize=15, y=0.98)
+    print("Fenster geoeffnet. Zeichne eine Ziffer und druecke Enter!")
     plt.show()
 
 
@@ -277,6 +268,7 @@ def cmd_visualize():
     # --- Figure 1: Training live ---
     fig_train = plt.figure(figsize=(14, 7))
     fig_train.patch.set_facecolor("#1a1a2e")
+    fig_train.canvas.manager.set_window_title("CNN Training - Live")
 
     gs1 = gridspec.GridSpec(2, 3, hspace=0.35, wspace=0.3)
 
@@ -285,26 +277,21 @@ def cmd_visualize():
     ax_acc = fig_train.add_subplot(gs1[0, 1])
     ax_val = fig_train.add_subplot(gs1[0, 2])
 
-    for ax, title, color in [(ax_loss, "Loss", "#e94560"),
-                              (ax_acc, "Accuracy", "#0f3460"),
-                              (ax_val, "Val Accuracy", "#ffa62b")]:
+    for ax, title in [(ax_loss, "Loss"), (ax_acc, "Accuracy"), (ax_val, "Val Accuracy")]:
         ax.set_facecolor("#16213e")
         ax.set_title(title, color="white", fontsize=12)
         ax.tick_params(colors="white")
-        ax.spines[:].set_color("#333")
 
     # Beispielbilder unten
     sample_indices = np.random.choice(len(x_train), 6, replace=False)
-    ax_imgs = []
     for i in range(6):
         ax = fig_train.add_subplot(gs1[1, i])
         ax.set_facecolor("black")
         ax.axis("off")
         ax.imshow(x_train[sample_indices[i]].reshape(28, 28), cmap="gray")
         ax.set_title(f"Label: {y_train[sample_indices[i]]}", color="white", fontsize=10)
-        ax_imgs.append(ax)
 
-    fig_train.suptitle("CNN Training — Live", color="white", fontsize=15)
+    fig_train.suptitle("CNN Training - Live", color="white", fontsize=15)
 
     # --- Figure 2: Netzwerk-Gewichte ---
     fig_net = plt.figure(figsize=(14, 8))
@@ -353,9 +340,8 @@ def cmd_visualize():
         ax_net.set_ylim(0, 8)
         ax_net.axis("off")
 
-        # Layer-Definitionen: (x, name, anzahl_nodes, farbe)
         layer_defs = [
-            (0.5, "Input\n28×28", 28, "#4a9eff"),
+            (0.5, "Input\n28x28", 28, "#4a9eff"),
             (2.5, "Conv2D\n32 Filter", 16, "#e94560"),
             (4.5, "Conv2D\n64 Filter", 16, "#ffa62b"),
             (6.5, "Dense\n64", 20, "#0f3460"),
@@ -365,7 +351,6 @@ def cmd_visualize():
         node_positions = {}
 
         for li, (x, name, n_nodes, color) in enumerate(layer_defs):
-            # Nodes zeichnen
             spacing = min(6.0 / n_nodes, 0.4)
             start_y = 4.0 - (n_nodes * spacing) / 2
             positions = []
@@ -377,19 +362,13 @@ def cmd_visualize():
                 positions.append((x, y))
 
             node_positions[li] = positions
-
-            # Label
             ax_net.text(x, 7.3, name, ha="center", va="center",
                         color="white", fontsize=9, fontweight="bold")
 
-        # Verbindungen zeichnen (vereinfacht)
+        # Verbindungen (stichprobenartig)
         for li in range(len(layer_defs) - 1):
-            x1 = layer_defs[li][0]
-            x2 = layer_defs[li + 1][0]
             pos1 = node_positions[li]
             pos2 = node_positions[li + 1]
-
-            # Nicht alle Verbindungen (zu viele) — stichprobenartig
             n_show = min(8, len(pos1), len(pos2))
             for i in range(n_show):
                 for j in range(n_show):
@@ -406,9 +385,8 @@ def cmd_visualize():
                     ax_net.add_patch(arrow)
 
         # Gewichte-Heatmap der Conv2D-Layer
-        weights = model.layers[0].get_weights()[0]  # (3, 3, 1, 32)
+        weights = model.layers[0].get_weights()[0]
         if weights.ndim == 4:
-            # Erste 8 Filter als Heatmap
             n_filters = min(8, weights.shape[-1])
             for fi in range(n_filters):
                 f = weights[:, :, :, fi]
@@ -422,7 +400,7 @@ def cmd_visualize():
     draw_network()
 
     # --- Training starten ---
-    print("Training (5 Epochen) — Fenster öffnet sich ...")
+    print("Training (5 Epochen) - Fenster oeffnet sich ...")
     model.fit(
         x_train, y_train,
         epochs=5,
@@ -432,11 +410,10 @@ def cmd_visualize():
         callbacks=[tf.keras.callbacks.LambdaCallback(on_epoch_end=on_epoch_end)],
     )
 
-    # Nach Training: Netzwerk nochmal zeichnen
     draw_network()
     fig_net.canvas.draw_idle()
 
-    print("\nFertig! Schließe die Fenster zum Beenden.")
+    print("\nFertig! Schliesse die Fenster zum Beenden.")
     plt.show()
 
 
