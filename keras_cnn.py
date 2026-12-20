@@ -6,9 +6,9 @@ Convolutional Neural Network für Ziffern-Erkennung.
 Architektur: Conv2D(32) → MaxPool → Conv2D(64) → MaxPool → Flatten → Dense(64) → Dense(10)
 
 Benutzung:
-    python keras_cnn.py train              # trainiert und speichert mnist_cnn.keras
-    python keras_cnn.py test               # lädt Modell und testet
-    python keras_cnn.py predict [--index N] # vorhersage eines Testbildes
+    python3 keras_cnn.py train              # trainiert und speichert mnist_cnn.keras
+    python3 keras_cnn.py test               # lädt Modell und testet
+    python3 keras_cnn.py predict [--index N] # vorhersage eines Testbildes
 """
 
 import sys
