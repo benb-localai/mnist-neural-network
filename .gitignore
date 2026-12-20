@@ -1,0 +1,6 @@
+*.npz
+*.keras
+__pycache__/
+*.pyc
+mnist_data/
+.DS_Store
