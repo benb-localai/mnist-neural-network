@@ -31,19 +31,17 @@ def load_data():
 
 
 def build_model():
-    """Baut das CNN."""
+    """Baut das CNN (ohne Input-Layer, damit load_model nicht meckert)."""
     from tensorflow.keras import layers, models
-    model = models.Sequential([
-        layers.Input(shape=(28, 28, 1)),
-        layers.Conv2D(32, kernel_size=3, activation="relu"),
-        layers.MaxPooling2D(pool_size=2),
-        layers.Conv2D(64, kernel_size=3, activation="relu"),
-        layers.MaxPooling2D(pool_size=1),
-        layers.Flatten(),
-        layers.Dense(64, activation="relu"),
-        layers.Dropout(0.2),
-        layers.Dense(10, activation="softmax"),
-    ])
+    model = models.Sequential()
+    model.add(layers.Conv2D(32, kernel_size=3, activation="relu", input_shape=(28, 28, 1)))
+    model.add(layers.MaxPooling2D(pool_size=2))
+    model.add(layers.Conv2D(64, kernel_size=3, activation="relu"))
+    model.add(layers.MaxPooling2D(pool_size=1))
+    model.add(layers.Flatten())
+    model.add(layers.Dense(64, activation="relu"))
+    model.add(layers.Dropout(0.2))
+    model.add(layers.Dense(10, activation="softmax"))
     model.compile(
         optimizer="adam",
         loss="sparse_categorical_crossentropy",
