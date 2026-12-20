@@ -17,6 +17,7 @@ import os
 import struct
 import numpy as np
 from pathlib import Path
+from typing import Optional, List
 
 # =====================================================================
 # Matrix-Klasse (Port von Matrix.pde)
@@ -107,10 +108,7 @@ class Matrix:
     @staticmethod
     def element_subtract_static(a: 'Matrix', b: 'Matrix') -> 'Matrix':
         out = Matrix(a.rows, a.cols)
-        if isinstance(a.data, np.ndarray) and isinstance(b.data, np.ndarray):
-            out.data = a.data - b.data
-        else:
-            out.data = a.data - b.data[0]
+        out.data = a.data - b.data
         return out
 
     def element_multiply(self, m: 'Matrix'):
@@ -150,14 +148,14 @@ class Matrix:
 # =====================================================================
 
 class NeuralNetwork:
-    def __init__(self, num_input_nodes: int, num_layers: int, hidden_nodes: list[int]):
+    def __init__(self, num_input_nodes: int, num_layers: int, hidden_nodes: List[int]):
         self.num_of_input_nodes = num_input_nodes
         self.num_of_layers = num_layers
         self.num_of_hidden_nodes = list(hidden_nodes)
         self.learning_rate = 0.1
 
-        self.weights: list[Matrix] = []
-        self.biases: list[Matrix] = []
+        self.weights: List[Matrix] = []
+        self.biases: List[Matrix] = []
 
         rng = np.random.default_rng()
 
@@ -215,7 +213,7 @@ class NeuralNetwork:
 
         # Forward: Aktivierungen speichern
         inp = Matrix.to_col_vector(inputs)
-        activations: list[Matrix] = [inp]
+        activations: List[Matrix] = [inp]
         for i in range(self.num_of_layers):
             activations.append(self.calc_layer_output(inp, self.weights[i], self.biases[i]))
             inp = activations[-1]
@@ -322,7 +320,7 @@ class NeuralNetwork:
 # =====================================================================
 
 class DataElement:
-    def __init__(self, image: np.ndarray | None = None, label: int = 0):
+    def __init__(self, image: Optional[np.ndarray] = None, label: int = 0):
         if image is not None:
             self.image = image.astype(np.float64).flatten() / 255.0
         else:
