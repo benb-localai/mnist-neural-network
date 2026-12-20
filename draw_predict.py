@@ -40,7 +40,7 @@ class DrawingCanvas:
         self.drawing = False
         self.last_pos = None
 
-        # Hintergrund schwarz, KEINE Gitterlinien (die blockieren die Maus)
+        # Hintergrund schwarz
         ax.set_facecolor("black")
         ax.set_xlim(0, size)
         ax.set_ylim(0, size)
@@ -280,9 +280,9 @@ def cmd_visualize():
         ax.set_title(title, color="white", fontsize=12)
         ax.tick_params(colors="white")
 
-    # Beispielbilder unten
-    sample_indices = np.random.choice(len(x_train), 6, replace=False)
-    for i in range(6):
+    # Beispielbilder unten — 3 Bilder in der 2. Reihe
+    sample_indices = np.random.choice(len(x_train), 3, replace=False)
+    for i in range(3):
         ax = fig_train.add_subplot(gs1[1, i])
         ax.set_facecolor("black")
         ax.axis("off")
