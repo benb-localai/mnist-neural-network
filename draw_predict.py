@@ -12,7 +12,9 @@ Zusätzlich:
 Benutzung:
     python3 draw_predict.py draw              # CNN: Maus-Zeichnung
     python3 draw_predict.py draw --mlp        # MLP: Maus-Zeichnung
-    python3 draw_predict.py visualize         # Training + Netzwerk-Gewichte
+    python3 draw_predict.py visualize         # Training + Netzwerk
+
+Abhängigkeiten: numpy, matplotlib, tensorflow (für CNN), tkinter (in Python dabei)
 """
 
 import sys
@@ -269,10 +271,8 @@ def cmd_visualize():
     loss_hist = []
     acc_hist = []
     val_acc_hist = []
-    epoch_num = [0]
 
     def on_epoch_end(epoch, logs):
-        epoch_num[0] = epoch + 1
         loss_hist.append(logs.get("loss", 0))
         acc_hist.append(logs.get("accuracy", 0))
         val_acc_hist.append(logs.get("val_accuracy", 0))
