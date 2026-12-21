@@ -237,11 +237,11 @@ def cmd_draw(use_mlp=False):
 
 
 # =====================================================================
-# Visualisierung: Training + Netzwerk-Gewichte
+# Visualisierung: Training live + Netzwerk-Gewichte
 # =====================================================================
 
 def cmd_visualize():
-    """Zeigt das CNN-Training live + Netzwerk-Gewichte."""
+    """Zeigt das CNN-Training live + Netzwerk-Architektur + Gewichte."""
     print("Lade MNIST-Daten ...")
     import tensorflow as tf
     (x_train, y_train), (x_test, y_test) = tf.keras.datasets.mnist.load_data()
