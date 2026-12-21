@@ -61,6 +61,11 @@ python3 draw_web.py --mlp    # MLP: nur Zeichnen
 - **Training:** Lernkurven live (Loss und Genauigkeit, Training vs. Test), danach Verwechslungsmatrix
   und Beispiele für falsch erkannte Bilder. Ein vorhandenes Modell wird vor dem Überschreiben als
   `*_alt_<datum>.keras` gesichert; bei "Stopp" wird nichts gespeichert.
+- **Eigene Beispiele:** Falsch erkannt? Kachel wählen, richtiges Zeichen einstellen, "Als Beispiel speichern" (landet in `own_samples/`).
+  Im Tab Training passt "Mit eigenen Beispielen nachtrainieren" das Modell an deine Schrift an und zeigt Vorher/Nachher
+  (auf zurückgehaltenen eigenen Beispielen, sobald es mindestens 30 gibt, und auf dem Originaltest).
+- **EMNIST balanced** (Ziffern + Buchstaben, 47 Klassen): Datensatz oben wählen und trainieren. Beim ersten Mal lädt das Programm
+  ca. 536 MB von NIST nach `emnist_data/`. Klappt der Download nicht, die Datei `gzip.zip` von Hand dorthin legen.
 - **Neue Datensätze:** einen Eintrag in `DATASETS` (oben in `draw_web.py`) ergänzen: Titel, Klassennamen, Loader, Modelldatei.
 
 ## 🎨 Training visualisieren

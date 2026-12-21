@@ -1,30 +1,36 @@
 #!/usr/bin/env python3
 """
-Ziffern & Co. im Browser: zeichnen, testen und dem Training zusehen.
+Ziffern & Buchstaben im Browser: zeichnen, testen, dem Training zusehen, eigene Beispiele sammeln.
 
     python3 draw_web.py            # CNN (Keras): Tabs "Zeichnen" und "Training"
     python3 draw_web.py --mlp      # MLP (weights.npz): nur Zeichnen
     python3 draw_web.py --port 9000 --no-browser
 
-Python liefert eine kleine Webseite und fuehrt Vorhersage und Training aus.
-Tab "Zeichnen": eine oder mehrere Ziffern frei nebeneinander zeichnen. Die Seite trennt
-sie (Luecken), bereitet jede MNIST-gerecht vor (ausschneiden, 20x20, Schwerpunkt
-zentrieren) und erkennt sie live einzeln.
-Tab "Training": Lernkurven live, danach Verwechslungsmatrix und falsch
-erkannte Beispiele. Ein bestehendes Modell wird vor dem Ueberschreiben
-als *_alt_<datum>.keras gesichert; bei "Stopp" wird nichts gespeichert.
+Tab "Zeichnen": eine oder mehrere Zeichen frei nebeneinander zeichnen. Die Seite trennt
+sie (Luecken), bereitet jedes MNIST-gerecht vor (ausschneiden, skalieren, Schwerpunkt
+zentrieren) und erkennt sie live einzeln. Falsch erkannt? Richtiges Zeichen waehlen und
+"Als Beispiel speichern" - die Beispiele landen in own_samples/.
+Tab "Training": Lernkurven live, danach Verwechslungsmatrix und falsch erkannte Beispiele.
+"Mit eigenen Beispielen nachtrainieren" passt ein vorhandenes Modell an deine Schrift an
+(mit Vorher/Nachher-Vergleich). Ein vorhandenes Modell wird vor dem Ueberschreiben als
+*_alt_<datum>.keras gesichert; bei "Stopp" wird nichts gespeichert.
 
 Neue Datensaetze: einen Eintrag in DATASETS (unten) ergaenzen.
 """
 
 import argparse
+import gzip
 import json
 import os
 import shutil
+import ssl
+import struct
 import sys
 import threading
 import time
+import urllib.request
 import webbrowser
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
@@ -40,13 +46,91 @@ def file_info(path):
 
 # =====================================================================
 # Datensaetze (hier neue eintragen)
-#   loader() -> (x_train, y_train), (x_test, y_test)
-#   x: float32 (N, 28, 28, 1) in 0..1,  y: int (N,)
+#   loader(report) -> (x_train, y_train), (x_test, y_test)
+#   x: float32 (N, 28, 28, 1) in 0..1,  y: int (N,)   report(text): Statusmeldung fuers Training
 # =====================================================================
 
-def _load_mnist():
+def _load_mnist(report=None):
     import keras_cnn
     return keras_cnn.load_data()
+
+
+EMNIST_URL = "https://biometrics.nist.gov/cs_links/EMNIST/gzip.zip"
+EMNIST_BALANCED = list("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ") + list("abdefghnqrt")
+
+
+def _download(url, dest, report, what):
+    tmp = dest + ".part"
+    try:
+        try:
+            import certifi
+            ctx = ssl.create_default_context(cafile=certifi.where())
+        except ImportError:
+            ctx = ssl.create_default_context()
+        with urllib.request.urlopen(url, timeout=60, context=ctx) as r, open(tmp, "wb") as f:
+            total, got, last = int(r.headers.get("Content-Length") or 0), 0, 0
+            while True:
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
+                got += len(chunk)
+                if got - last >= 5 << 20:
+                    last = got
+                    report(f"Lade {what}: {got >> 20} von {(total >> 20) if total else '?'} MB ...")
+        os.replace(tmp, dest)
+    except Exception as e:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise RuntimeError(f"Download von {what} fehlgeschlagen ({e}). Lade {url} von Hand herunter "
+                           f"und lege die Datei als {dest} ab, dann nochmal starten.")
+
+
+def _read_idx(path):
+    with gzip.open(path, "rb") as f:
+        data = f.read()
+    nd = struct.unpack(">I", data[:4])[0] & 0xFF
+    dims = struct.unpack(">" + "I" * nd, data[4:4 + 4 * nd])
+    return np.frombuffer(data, dtype=np.uint8, offset=4 + 4 * nd).reshape(dims)
+
+
+def _load_emnist_balanced(report=None):
+    report = report or (lambda m: None)
+    d = os.path.join(HERE, "emnist_data")
+    os.makedirs(d, exist_ok=True)
+    pre = "emnist-balanced-"
+    names = [pre + "train-images-idx3-ubyte.gz", pre + "train-labels-idx1-ubyte.gz",
+             pre + "test-images-idx3-ubyte.gz", pre + "test-labels-idx1-ubyte.gz", pre + "mapping.txt"]
+    if not all(os.path.exists(os.path.join(d, n)) for n in names):
+        zpath = os.path.join(d, "gzip.zip")
+        if not os.path.exists(zpath):
+            _download(EMNIST_URL, zpath, report, "EMNIST (ca. 536 MB, einmalig)")
+        report("Entpacke EMNIST ...")
+        with zipfile.ZipFile(zpath) as z:
+            for n in names:
+                member = next((m for m in z.namelist() if m == n or m.endswith("/" + n)), None)
+                if member is None:
+                    raise RuntimeError(f"{n} nicht im Archiv gefunden")
+                with z.open(member) as src, open(os.path.join(d, n), "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+        os.remove(zpath)
+    report("Lese EMNIST ...")
+    mapping = {}
+    with open(os.path.join(d, names[4])) as f:
+        for line in f:
+            parts = line.split()
+            if len(parts) == 2:
+                mapping[int(parts[0])] = chr(int(parts[1]))
+    labels = [mapping[i] for i in range(len(mapping))]
+    if labels != EMNIST_BALANCED:
+        raise RuntimeError("Klassenreihenfolge in EMNIST weicht ab: " + "".join(labels))
+
+    def imgs(n):   # EMNIST liegt gedreht/gespiegelt vor -> transponieren richtet es auf
+        return (_read_idx(os.path.join(d, n)).transpose(0, 2, 1).astype("float32") / 255.0).reshape(-1, 28, 28, 1)
+
+    def labs(n):
+        return _read_idx(os.path.join(d, n)).astype(int)
+    return (imgs(names[0]), labs(names[1])), (imgs(names[2]), labs(names[3]))
 
 
 DATASETS = {
@@ -56,7 +140,92 @@ DATASETS = {
         "loader": _load_mnist,
         "model": "mnist_cnn.keras",
     },
+    "emnist": {
+        "title": "EMNIST balanced (Ziffern + Buchstaben)",
+        "labels": EMNIST_BALANCED,
+        "loader": _load_emnist_balanced,
+        "model": "emnist_balanced_cnn.keras",
+    },
 }
+
+
+# =====================================================================
+# Hilfen: Zeichengroesse im Datensatz, Eigene Beispiele, Augmentierung
+# =====================================================================
+
+def estimate_box(x, n=3000):
+    """Typische Kantenlaenge des Zeichens im Trainingsbild (MNIST ca. 20). Die Seite skaliert so."""
+    a = x[:n, :, :, 0] > 0.2
+
+    def span(m):
+        first, last = m.argmax(1), 27 - m[:, ::-1].argmax(1)
+        return np.where(m.any(1), last - first + 1, 0)
+    side = np.maximum(span(a.any(2)), span(a.any(1)))
+    side = side[side > 0]
+    return int(np.clip(np.median(side), 12, 26)) if len(side) else 20
+
+
+def meta_path(model_path):
+    return model_path + ".meta.json"
+
+
+def read_box(model_path):
+    try:
+        with open(meta_path(model_path)) as f:
+            return int(json.load(f)["box"])
+    except Exception:
+        return 20
+
+
+def augment_shifts(x, y, copies, rng):
+    """Original + `copies` Kopien, jeweils um bis zu 2 Pixel verschoben."""
+    xs, ys = [x], [y]
+    for _ in range(copies):
+        dy, dx = rng.integers(-2, 3, len(x)), rng.integers(-2, 3, len(x))
+        xs.append(np.stack([np.roll(img, (a, b), axis=(0, 1)) for img, a, b in zip(x, dy, dx)]))
+        ys.append(y)
+    return np.concatenate(xs), np.concatenate(ys)
+
+
+class Samples:
+    """Eigene, korrigierte Beispiele je Datensatz in own_samples/<datensatz>.npz."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+
+    def _path(self, key):
+        return os.path.join(HERE, "own_samples", f"{key}.npz")
+
+    def load(self, key):
+        p = self._path(key)
+        if not os.path.exists(p):
+            return np.zeros((0, 784), np.uint8), np.zeros((0,), int)
+        d = np.load(p)
+        return d["x"], d["y"].astype(int)
+
+    def count(self, key):
+        with self.lock:
+            return len(self.load(key)[1])
+
+    def _save(self, key, x, y):
+        p = self._path(key)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p[:-4] + ".tmp.npz"
+        np.savez(tmp, x=x, y=y)
+        os.replace(tmp, p)
+
+    def add(self, key, px, label):
+        with self.lock:
+            x, y = self.load(key)
+            self._save(key, np.vstack([x, px.reshape(1, 784)]), np.append(y, label))
+            return len(y) + 1
+
+    def undo(self, key):
+        with self.lock:
+            x, y = self.load(key)
+            if len(y):
+                self._save(key, x[:-1], y[:-1])
+            return max(0, len(y) - 1)
 
 
 # =====================================================================
@@ -72,6 +241,7 @@ class Engine:
         self.key = "mnist"
         self.predict_fn = None
         self.batch_fn = None
+        self.box = 20
         self.model_info = "kein Modell"
         self.error = ""
         self.load(self.key)
@@ -85,7 +255,7 @@ class Engine:
 
     def load(self, key):
         with self.lock:
-            self.key, self.predict_fn, self.batch_fn, self.error = key, None, None, ""
+            self.key, self.predict_fn, self.batch_fn, self.error, self.box = key, None, None, "", 20
             path = self.model_path(key)
             if not os.path.exists(path):
                 self.model_info = f"{os.path.basename(path)} fehlt"
@@ -103,23 +273,25 @@ class Engine:
                         px.reshape(1, 28, 28, 1).astype("float32"), verbose=0)[0].astype(float)
                     self.batch_fn = lambda px: model.predict(
                         px.reshape(-1, 28, 28, 1).astype("float32"), verbose=0).astype(float)
+                    self.box = read_box(path)
                     self.model_info = f"CNN (Keras) - {file_info(path)}"
             except Exception as e:
                 self.error = f"Modell konnte nicht geladen werden: {e}"
                 self.model_info = "Ladefehler"
 
+    def _need(self):
+        if self.predict_fn is None:
+            raise RuntimeError(self.error or f"Kein Modell fuer {DATASETS[self.key]['title']} - im Tab Training trainieren")
+
     def predict(self, px):
         with self.lock:
-            if self.predict_fn is None:
-                raise RuntimeError(self.error or f"Kein Modell fuer {DATASETS[self.key]['title']} - im Tab Training trainieren")
+            self._need()
             return self.predict_fn(px)
-
 
     def predict_batch(self, px):
         """px: (n, 784) -> (n, Klassen)"""
         with self.lock:
-            if self.predict_fn is None:
-                raise RuntimeError(self.error or f"Kein Modell fuer {DATASETS[self.key]['title']} - im Tab Training trainieren")
+            self._need()
             if self.batch_fn is not None:
                 return self.batch_fn(px)
             return np.stack([self.predict_fn(p) for p in px])
@@ -132,15 +304,16 @@ class Engine:
 class Trainer:
     MAX_BATCH_POINTS = 1500
 
-    def __init__(self, engine):
+    def __init__(self, engine, samples):
         self.engine = engine
+        self.samples = samples
         self.lock = threading.Lock()
         self.stop_flag = False
         self.s = self._fresh()
 
     @staticmethod
     def _fresh(**kw):
-        d = {"state": "idle", "dataset": "", "epochs": 0, "epoch": 0, "step": 0, "steps_total": 0,
+        d = {"state": "idle", "mode": "", "dataset": "", "epochs": 0, "epoch": 0, "step": 0, "steps_total": 0,
              "batches": [], "history": [], "message": "", "result": None}
         d.update(kw)
         return d
@@ -152,17 +325,23 @@ class Trainer:
     def running(self):
         return self.s["state"] in ("loading", "training", "evaluating")
 
-    def start(self, key, epochs):
+    def start(self, key, epochs, mode="scratch"):
         if self.engine.use_mlp:
             raise RuntimeError("Training im Browser nur fuer das CNN (ohne --mlp)")
         if key not in DATASETS:
             raise RuntimeError("Unbekannter Datensatz")
+        if mode == "finetune":
+            if not os.path.exists(os.path.join(HERE, DATASETS[key]["model"])):
+                raise RuntimeError("Zum Nachtrainieren zuerst ein Modell trainieren")
+            if self.samples.count(key) < 5:
+                raise RuntimeError("Mindestens 5 eigene Beispiele noetig (im Tab Zeichnen speichern)")
         with self.lock:
             if self.running():
                 raise RuntimeError("Es laeuft schon ein Training")
             self.stop_flag = False
-            self.s = self._fresh(state="loading", dataset=key, epochs=epochs, message="Lade Daten und TensorFlow ...")
-        threading.Thread(target=self._run, args=(key, epochs), daemon=True).start()
+            self.s = self._fresh(state="loading", mode=mode, dataset=key, epochs=epochs,
+                                 message="Lade Daten und TensorFlow ...")
+        threading.Thread(target=self._run, args=(key, epochs, mode), daemon=True).start()
 
     def stop(self):
         self.stop_flag = True
@@ -171,15 +350,42 @@ class Trainer:
         with self.lock:
             self.s.update(kw)
 
-    def _run(self, key, epochs):
+    def _run(self, key, epochs, mode):
         try:
             import tensorflow as tf
             import keras_cnn
             ds = DATASETS[key]
-            (x_tr, y_tr), (x_te, y_te) = ds["loader"]()
+            path = os.path.join(HERE, ds["model"])
             n_cls = len(ds["labels"])
-            model = keras_cnn.build_model(n_cls)
+            (x_tr, y_tr), (x_te, y_te) = ds["loader"](lambda m: self._set(message=m))
+            self._set(message="Bereite Training vor ...")
             trainer = self
+            fine = mode == "finetune"
+
+            if fine:
+                model = tf.keras.models.load_model(path)
+                ox, oy = self.samples.load(key)
+                rng = np.random.default_rng(0)
+                idx = rng.permutation(len(oy))
+                n_hold = int(round(0.2 * len(oy))) if len(oy) >= 30 else 0
+                hold, own_tr = idx[:n_hold], idx[n_hold:]
+                eval_idx = hold if n_hold else own_tr
+
+                def own_img(ii):
+                    return (ox[ii].astype("float32") / 255.0).reshape(-1, 28, 28, 1)
+                own_before = float(model.evaluate(own_img(eval_idx), oy[eval_idx], verbose=0)[1])
+                test_before = float(model.evaluate(x_te, y_te, batch_size=512, verbose=0)[1])
+                ax, ay = augment_shifts(own_img(own_tr), oy[own_tr], 15, rng)
+                sel = rng.choice(len(x_tr), min(15000, len(x_tr)), replace=False)
+                x_fit = np.concatenate([ax, x_tr[sel]])
+                y_fit = np.concatenate([ay, y_tr[sel]])
+                perm = rng.permutation(len(x_fit))
+                x_fit, y_fit = x_fit[perm], y_fit[perm]
+                model.compile(optimizer=tf.keras.optimizers.Adam(1e-4),
+                              loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+            else:
+                model = keras_cnn.build_model(n_cls)
+                x_fit, y_fit = x_tr, y_tr
 
             class CB(tf.keras.callbacks.Callback):
                 def on_train_begin(self, logs=None):
@@ -208,7 +414,7 @@ class Trainer:
                     if trainer.stop_flag:
                         self.model.stop_training = True
 
-            model.fit(x_tr, y_tr, epochs=epochs, batch_size=128, validation_split=0.1,
+            model.fit(x_fit, y_fit, epochs=epochs, batch_size=128, validation_split=0.1,
                       callbacks=[CB()], verbose=0)
 
             if self.stop_flag:
@@ -226,16 +432,24 @@ class Trainer:
             examples = [{"px": (x_te[i].reshape(-1) * 255).astype(int).tolist(),
                          "true": int(y_te[i]), "pred": int(pred[i]), "conf": float(probs[i, pred[i]])} for i in pick]
 
-            path = os.path.join(HERE, ds["model"])
+            extra = ""
+            if fine:
+                own_after = float(model.evaluate(own_img(eval_idx), oy[eval_idx], verbose=0)[1])
+                what = "zurueckgehaltene eigene Beispiele" if n_hold else "eigene Beispiele (zu wenige zum Zurueckhalten, nur Trainingswerte)"
+                extra = (f" | {what}: {own_before*100:.0f} % -> {own_after*100:.0f} %"
+                         f" | Originaltest: {test_before*100:.2f} % -> {acc*100:.2f} %")
             note = ""
             if os.path.exists(path):
                 stem, ext = os.path.splitext(path)
-                backup = f"{stem}_alt_{time.strftime('%Y%m%d-%H%M')}{ext}"
+                backup = f"{stem}_alt_{time.strftime('%Y%m%d-%H%M%S')}{ext}"
                 shutil.copy2(path, backup)
-                note = f" (altes Modell gesichert als {os.path.basename(backup)})"
+                note = f" | altes Modell gesichert als {os.path.basename(backup)}"
             model.save(path)
+            if not fine:
+                with open(meta_path(path), "w") as f:
+                    json.dump({"box": estimate_box(x_tr)}, f)
             self.engine.load(key)
-            self._set(state="done", message=f"Fertig: Testgenauigkeit {acc*100:.2f} %{note}",
+            self._set(state="done", message=f"Fertig: Testgenauigkeit {acc*100:.2f} %{extra}{note}",
                       result={"acc": acc, "confusion": conf.tolist(), "examples": examples,
                               "n_wrong": int(len(wrong)), "n_test": int(len(y_te))})
         except Exception as e:
@@ -281,6 +495,8 @@ PAGE = r"""<!doctype html>
   .btns { display:flex; gap:10px; margin-top:12px; justify-content:center; align-items:center; flex-wrap:wrap; }
   button { border:0; border-radius:8px; padding:10px 18px; font-size:15px; font-weight:600; color:#fff; cursor:pointer; }
   button:disabled { opacity:.4; cursor:default; }
+  button.sec { background:#2a3558; }
+  #fix { align-items:center; }
   #clear, #stop { background:var(--red); } #go { background:var(--blue); } #start { background:var(--ok); color:#06210f; }
   .bars { width:300px; max-height:420px; overflow:auto; }
   .bar { display:flex; align-items:center; gap:8px; height:22px; font-size:13px; }
@@ -318,7 +534,12 @@ PAGE = r"""<!doctype html>
     <div class="card" style="width:100%">
       <div id="combined"></div>
       <div id="tiles"></div>
-      <div class="hint">Jede gefundene Ziffer wird einzeln zentriert (28×28) und erkannt. Klick auf eine Kachel zeigt unten ihre Wahrscheinlichkeiten.</div>
+      <div class="btns" id="fix">
+        <label>Richtig ist: <select id="lblsel"></select></label>
+        <button id="save" class="sec">Als Beispiel speichern</button><button id="undo" class="sec">Rückgängig</button>
+        <span id="ownc" class="hint" style="margin:0"></span>
+      </div>
+      <div class="hint">Jedes gefundene Zeichen wird einzeln zentriert (28×28) und erkannt. Klick auf eine Kachel wählt es aus (Balken unten, Korrektur oben). Gespeicherte Beispiele trainierst du im Tab Training nach.</div>
     </div>
     <div class="card"><div class="bars" id="bars"></div></div>
   </div>
@@ -327,8 +548,9 @@ PAGE = r"""<!doctype html>
     <div class="card">
       <div class="btns" style="justify-content:flex-start;margin:0">
         <label>Epochen <input type="number" id="epochs" value="5" min="1" max="50" style="width:70px"></label>
-        <button id="start">Training starten</button><button id="stop" disabled>Stopp</button>
-        <span class="hint" style="margin:0">Datensatz oben wählen. Ein vorhandenes Modell wird vorher gesichert.</span>
+        <button id="start">Training starten</button><button id="ft" class="sec" disabled>Mit eigenen Beispielen nachtrainieren</button><button id="stop" disabled>Stopp</button>
+        <span id="ownt" class="hint" style="margin:0"></span>
+        <span class="hint" style="margin:0">Datensatz oben wählen. Ein vorhandenes Modell wird vor dem Überschreiben gesichert. EMNIST lädt beim ersten Mal ca. 536 MB.</span>
       </div>
       <div class="progress"><div id="prog"></div></div>
       <div id="tmsg"></div>
@@ -349,15 +571,16 @@ PAGE = r"""<!doctype html>
 
 <script>
 // ---- MNIST-Vorverarbeitung (reine Arrays, ohne Canvas -> testbar) ----------
-// gray: Float32Array W*H (0..1, H = W wenn weggelassen). Gibt Float32Array(784) oder null (leer).
-function prepareDigit(gray, W, H) {
-  H = H || W;
+// gray: Float32Array W*H (0..1, H = W wenn weggelassen); box = Zeichengroesse im Trainingsbild (MNIST 20).
+// Gibt Float32Array(784) oder null (leer).
+function prepareDigit(gray, W, H, box) {
+  H = H || W; box = box || 20;
   var thr = 0.1, x0 = W, y0 = H, x1 = -1, y1 = -1, x, y;
   for (y = 0; y < H; y++) for (x = 0; x < W; x++) if (gray[y*W+x] > thr) {
     if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
   }
   if (x1 < 0) return null;
-  var w = x1 - x0 + 1, h = y1 - y0 + 1, s = 20 / Math.max(w, h);
+  var w = x1 - x0 + 1, h = y1 - y0 + 1, s = box / Math.max(w, h);
   var nw = Math.max(1, Math.round(w*s)), nh = Math.max(1, Math.round(h*s));
   var small = new Float32Array(nw*nh);
   for (var j = 0; j < nh; j++) for (var i = 0; i < nw; i++) {
@@ -386,8 +609,8 @@ function prepareDigit(gray, W, H) {
 }
 
 // Trennt eine breite Zeichnung in einzelne Ziffern (freie Anordnung, von links nach rechts).
-// gray: Float32Array W*H (0..1). Gibt [{x0, x1, px(784)}] zurueck.
-function segmentDigits(gray, W, H) {
+// gray: Float32Array W*H (0..1). Gibt [{x0, x1, px(784)}] zurueck. box wie bei prepareDigit.
+function segmentDigits(gray, W, H, box) {
   var thr = 0.1, GAP = 10, MIN_INK = 40, col = new Float32Array(W), x, y;
   for (y = 0; y < H; y++) for (x = 0; x < W; x++) if (gray[y*W+x] > thr) col[x]++;
   var runs = [], start = -1, lastInk = -1;                       // Tintenspalten, kleine Luecken verschmelzen
@@ -422,7 +645,7 @@ function segmentDigits(gray, W, H) {
     if (ink < MIN_INK || r[2] < 0.3 * tallest) return;           // Staubkorn / Punkt neben echten Ziffern
     var crop = new Float32Array(sw * H);
     for (j = 0; j < H; j++) for (i = 0; i < sw; i++) crop[j*sw+i] = gray[j*W + r[0] + i];
-    var px = prepareDigit(crop, sw, H);
+    var px = prepareDigit(crop, sw, H, box);
     if (px) result.push({x0: r[0], x1: r[1], px: px});
   });
   return result;
@@ -442,6 +665,8 @@ if (typeof document !== "undefined") (function () {
   }
   function buildBars(l) {
     labels = l; bars.innerHTML = ""; rows = [];
+    $("lblsel").innerHTML = "";
+    l.forEach(function (name, i) { var op = document.createElement("option"); op.value = i; op.textContent = name; $("lblsel").appendChild(op); });
     l.forEach(function (name) {
       var el = document.createElement("div"); el.className = "bar";
       el.innerHTML = '<span class="lbl"></span><div class="track"><div class="fill"></div></div><span class="pct">0%</span>';
@@ -451,7 +676,7 @@ if (typeof document !== "undefined") (function () {
 
   // ---------------- Zeichnen ----------------
   var CW = 960, CH = 280, boxes = $("boxes"), tiles = $("tiles"), combined = $("combined");
-  var selected = 0, shown = [];
+  var selected = 0, shown = [], boxSize = 20, ownCount = 0;
   function clearCanvas() { ctx.fillStyle = "#000"; ctx.fillRect(0, 0, CW, CH); }
   function showBars(r) {
     rows.forEach(function (row, i) {
@@ -482,7 +707,7 @@ if (typeof document !== "undefined") (function () {
   function grab() {
     var data = ctx.getImageData(0, 0, CW, CH).data, g = new Float32Array(CW*CH);
     for (var i = 0; i < g.length; i++) g[i] = data[i*4] / 255;
-    return segmentDigits(g, CW, CH);
+    return segmentDigits(g, CW, CH, boxSize);
   }
   function drawTile(c, px) {
     var im = c.getContext("2d").createImageData(28, 28);
@@ -490,12 +715,12 @@ if (typeof document !== "undefined") (function () {
     c.getContext("2d").putImageData(im, 0, 0);
   }
   function select(i) {
-    selected = i; showBars(shown[i]);
+    selected = i; showBars(shown[i]); if (shown[i]) $("lblsel").value = shown[i].digit;
     Array.prototype.forEach.call(tiles.children, function (t, k) { t.classList.toggle("sel", k === i); });
   }
   function render(segs, res) {
     boxes.innerHTML = ""; tiles.innerHTML = ""; var text = "", anyLow = false;
-    shown = segs.map(function (s, i) { return {digit: res[i].digit, probs: res[i].probs}; });
+    shown = segs.map(function (s, i) { return {digit: res[i].digit, probs: res[i].probs, px: s.px}; });
     segs.forEach(function (s, i) {
       var r = shown[i], conf = r.probs[r.digit], low = conf < 0.5; anyLow = anyLow || low; text += labels[r.digit];
       var box = document.createElement("div"); box.className = "box" + (low ? " low" : "");
@@ -525,6 +750,19 @@ if (typeof document !== "undefined") (function () {
     if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || $("view-draw").classList.contains("hide")) return;
     if (e.key === "Enter") predict(); else if (e.key === "Escape" || e.key === "Delete" || e.key === "Backspace") reset();
   });
+
+  function updOwn() { $("ownc").textContent = "Eigene Beispiele: " + ownCount; $("ownt").textContent = "Eigene Beispiele: " + ownCount; }
+  $("save").onclick = function () {
+    var r = shown[selected]; if (!r) { err.textContent = "Erst etwas zeichnen und eine Kachel wählen."; return; }
+    post("/sample", {dataset: $("dsel").value, label: parseInt($("lblsel").value, 10),
+                     pixels: Array.prototype.map.call(r.px, function (v) { return Math.round(v*255); })})
+      .then(function (o) { ownCount = o.count; updOwn(); err.textContent = ""; refresh(); })
+      .catch(function (e) { err.textContent = "Fehler: " + e.message; });
+  };
+  $("undo").onclick = function () {
+    post("/sample_undo", {dataset: $("dsel").value}).then(function (o) { ownCount = o.count; updOwn(); refresh(); })
+      .catch(function (e) { err.textContent = "Fehler: " + e.message; });
+  };
 
   // ---------------- Tabs / Datensatz ----------------
   function tab(name) {
@@ -584,7 +822,7 @@ if (typeof document !== "undefined") (function () {
   // ---------------- Training-Ansicht ----------------
   function renderTrain() {
     if (!st) return; var t = st.train, running = ["loading","training","evaluating"].indexOf(t.state) >= 0;
-    $("start").disabled = running || !st.can_train; $("stop").disabled = !running; $("dsel").disabled = running;
+    $("start").disabled = running || !st.can_train; $("ft").disabled = running || !st.can_finetune; $("stop").disabled = !running; $("dsel").disabled = running;
     $("prog").style.width = (t.steps_total ? Math.min(100, 100*t.step/t.steps_total) : (t.state === "done" ? 100 : 0)) + "%";
     var msg = t.message || (st.can_train ? "Bereit." : "Training nur mit dem CNN (ohne --mlp).");
     if (t.state === "training") msg = "Epoche " + Math.min(t.epoch+1, t.epochs) + " von " + t.epochs + " · Schritt " + t.step + " von " + t.steps_total;
@@ -606,6 +844,10 @@ if (typeof document !== "undefined") (function () {
     err.textContent = ""; post("/train", {dataset: $("dsel").value, epochs: parseInt($("epochs").value, 10) || 5})
       .then(function () { return refresh(); }).catch(function (e) { err.textContent = "Fehler: " + e.message; });
   };
+  $("ft").onclick = function () {
+    err.textContent = ""; post("/train", {dataset: $("dsel").value, epochs: Math.min(5, parseInt($("epochs").value, 10) || 3), mode: "finetune"})
+      .then(function () { return refresh(); }).catch(function (e) { err.textContent = "Fehler: " + e.message; });
+  };
   $("stop").onclick = function () { post("/stop").then(refresh); };
 
   // ---------------- Status holen ----------------
@@ -620,6 +862,7 @@ if (typeof document !== "undefined") (function () {
       o.datasets.forEach(function (d) { DS[d.key] = d; });
       if (document.activeElement !== sel) sel.value = o.dataset;
       if (force || lastDs !== o.dataset || labels.length !== o.labels.length) { buildBars(o.labels); reset(); lastDs = o.dataset; }
+      boxSize = o.box || 20; ownCount = o.own || 0; updOwn();
       $("model").textContent = "Modell: " + o.model_info + (o.engine_error ? " – " + o.engine_error : "");
       $("title").textContent = o.title;
       renderTrain();
@@ -638,7 +881,7 @@ if (typeof module !== "undefined") module.exports = { prepareDigit: prepareDigit
 # Server
 # =====================================================================
 
-def make_handler(engine, trainer):
+def make_handler(engine, trainer, samples):
     page = PAGE.encode("utf-8")
 
     def status():
@@ -646,10 +889,14 @@ def make_handler(engine, trainer):
         for k, d in DATASETS.items():
             p = os.path.join(HERE, d["model"])
             ds.append({"key": k, "title": d["title"], "labels": d["labels"], "has_model": os.path.exists(p)})
-        return {"dataset": engine.key, "labels": engine.labels, "datasets": ds,
+        own = samples.count(engine.key)
+        has_model = os.path.exists(os.path.join(HERE, DATASETS[engine.key]["model"]))
+        return {"dataset": engine.key, "labels": engine.labels, "datasets": ds, "box": engine.box,
                 "title": ("Ziffern-Erkennung" if engine.key == "mnist" else DATASETS[engine.key]["title"]),
                 "model_info": engine.model_info, "engine_error": engine.error,
-                "can_train": not engine.use_mlp, "train": trainer.snapshot()}
+                "own": own, "can_train": not engine.use_mlp,
+                "can_finetune": (not engine.use_mlp) and has_model and own >= 5,
+                "train": trainer.snapshot()}
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code, body, ctype):
@@ -698,10 +945,26 @@ def make_handler(engine, trainer):
                         raise ValueError("Unbekannter Datensatz")
                     engine.load(key)
                     return self._json(200, {"ok": True})
+                if self.path == "/sample":
+                    key = body.get("dataset", engine.key)
+                    if key not in DATASETS:
+                        raise ValueError("Unbekannter Datensatz")
+                    px = np.asarray(body["pixels"], dtype=np.float32)
+                    label = int(body["label"])
+                    if px.shape != (784,) or not 0 <= label < len(DATASETS[key]["labels"]):
+                        raise ValueError("ungueltiges Beispiel")
+                    count = samples.add(key, np.clip(np.rint(px), 0, 255).astype(np.uint8), label)
+                    return self._json(200, {"ok": True, "count": count})
+                if self.path == "/sample_undo":
+                    key = body.get("dataset", engine.key)
+                    if key not in DATASETS:
+                        raise ValueError("Unbekannter Datensatz")
+                    return self._json(200, {"ok": True, "count": samples.undo(key)})
                 if self.path == "/train":
                     key = body.get("dataset", "mnist")
                     epochs = max(1, min(50, int(body.get("epochs", 5))))
-                    trainer.start(key, epochs)
+                    mode = "finetune" if body.get("mode") == "finetune" else "scratch"
+                    trainer.start(key, epochs, mode)
                     return self._json(200, {"ok": True})
                 if self.path == "/stop":
                     trainer.stop()
@@ -724,9 +987,10 @@ def main():
     args = ap.parse_args()
 
     engine = Engine(args.mlp)
-    trainer = Trainer(engine)
+    samples = Samples()
+    trainer = Trainer(engine, samples)
     print(f"Modell: {engine.model_info}\n  Ordner: {HERE}")
-    srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(engine, trainer))
+    srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(engine, trainer, samples))
     url = f"http://127.0.0.1:{args.port}/"
     print(f"Laeuft auf {url}  (Strg+C zum Beenden)")
     if not args.no_browser:

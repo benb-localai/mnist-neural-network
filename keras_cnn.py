@@ -39,7 +39,7 @@ def build_model(num_classes: int = 10):
     model.add(layers.Conv2D(64, kernel_size=3, activation="relu"))
     model.add(layers.MaxPooling2D(pool_size=1))
     model.add(layers.Flatten())
-    model.add(layers.Dense(64, activation="relu"))
+    model.add(layers.Dense(128 if num_classes > 10 else 64, activation="relu"))
     model.add(layers.Dropout(0.2))
     model.add(layers.Dense(num_classes, activation="softmax"))
     model.compile(
