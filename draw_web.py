@@ -7,8 +7,9 @@ Ziffern & Co. im Browser: zeichnen, testen und dem Training zusehen.
     python3 draw_web.py --port 9000 --no-browser
 
 Python liefert eine kleine Webseite und fuehrt Vorhersage und Training aus.
-Tab "Zeichnen": Zeichnung wird MNIST-gerecht vorbereitet (ausschneiden, 20x20,
-Schwerpunkt zentrieren) und live erkannt.
+Tab "Zeichnen": eine oder mehrere Ziffern frei nebeneinander zeichnen. Die Seite trennt
+sie (Luecken), bereitet jede MNIST-gerecht vor (ausschneiden, 20x20, Schwerpunkt
+zentrieren) und erkennt sie live einzeln.
 Tab "Training": Lernkurven live, danach Verwechslungsmatrix und falsch
 erkannte Beispiele. Ein bestehendes Modell wird vor dem Ueberschreiben
 als *_alt_<datum>.keras gesichert; bei "Stopp" wird nichts gespeichert.
@@ -70,6 +71,7 @@ class Engine:
         self.lock = threading.Lock()
         self.key = "mnist"
         self.predict_fn = None
+        self.batch_fn = None
         self.model_info = "kein Modell"
         self.error = ""
         self.load(self.key)
@@ -83,7 +85,7 @@ class Engine:
 
     def load(self, key):
         with self.lock:
-            self.key, self.predict_fn, self.error = key, None, ""
+            self.key, self.predict_fn, self.batch_fn, self.error = key, None, None, ""
             path = self.model_path(key)
             if not os.path.exists(path):
                 self.model_info = f"{os.path.basename(path)} fehlt"
@@ -99,6 +101,8 @@ class Engine:
                     model = tf.keras.models.load_model(path)
                     self.predict_fn = lambda px: model.predict(
                         px.reshape(1, 28, 28, 1).astype("float32"), verbose=0)[0].astype(float)
+                    self.batch_fn = lambda px: model.predict(
+                        px.reshape(-1, 28, 28, 1).astype("float32"), verbose=0).astype(float)
                     self.model_info = f"CNN (Keras) - {file_info(path)}"
             except Exception as e:
                 self.error = f"Modell konnte nicht geladen werden: {e}"
@@ -109,6 +113,16 @@ class Engine:
             if self.predict_fn is None:
                 raise RuntimeError(self.error or f"Kein Modell fuer {DATASETS[self.key]['title']} - im Tab Training trainieren")
             return self.predict_fn(px)
+
+
+    def predict_batch(self, px):
+        """px: (n, 784) -> (n, Klassen)"""
+        with self.lock:
+            if self.predict_fn is None:
+                raise RuntimeError(self.error or f"Kein Modell fuer {DATASETS[self.key]['title']} - im Tab Training trainieren")
+            if self.batch_fn is not None:
+                return self.batch_fn(px)
+            return np.stack([self.predict_fn(p) for p in px])
 
 
 # =====================================================================
@@ -249,7 +263,20 @@ PAGE = r"""<!doctype html>
   .tab.on { background:var(--blue); opacity:1; }
   .row { display:flex; gap:20px; flex-wrap:wrap; justify-content:center; }
   .card { background:var(--panel); border-radius:12px; padding:16px; }
-  #draw { background:#000; border:2px solid #333; border-radius:8px; touch-action:none; cursor:crosshair; width:280px; height:280px; display:block; }
+  .wrap { position:relative; width:100%; max-width:960px; margin:0 auto; }
+  #draw { background:#000; border:2px solid #333; border-radius:8px; touch-action:none; cursor:crosshair; width:100%; height:auto; aspect-ratio:960/280; display:block; }
+  #boxes { position:absolute; inset:2px; pointer-events:none; }
+  .box { position:absolute; top:3px; bottom:3px; border:2px solid rgba(233,69,96,.75); border-radius:6px; }
+  .box.low { border-color:rgba(255,166,43,.9); }
+  .box span { position:absolute; top:0; left:0; background:rgba(233,69,96,.9); color:#fff; font-size:13px; font-weight:700; padding:1px 6px; border-radius:4px 0 6px 0; }
+  .box.low span { background:rgba(255,166,43,.95); color:#201400; }
+  #combined { font-size:40px; font-weight:700; letter-spacing:4px; text-align:center; min-height:52px; }
+  #tiles { display:flex; gap:10px; flex-wrap:wrap; justify-content:center; margin-top:8px; }
+  .tile { background:#0e1730; border:2px solid transparent; border-radius:8px; padding:8px; text-align:center; cursor:pointer; width:92px; }
+  .tile.sel { border-color:var(--blue); }
+  .tile canvas { width:56px; height:56px; image-rendering:pixelated; background:#000; border-radius:4px; display:block; margin:0 auto 4px; }
+  .tile b { font-size:24px; display:block; } .tile i { font-style:normal; font-size:12px; opacity:.75; }
+  .tile.low b { color:var(--amber); }
   .hint { font-size:13px; opacity:.6; margin-top:8px; text-align:center; }
   .btns { display:flex; gap:10px; margin-top:12px; justify-content:center; align-items:center; flex-wrap:wrap; }
   button { border:0; border-radius:8px; padding:10px 18px; font-size:15px; font-weight:600; color:#fff; cursor:pointer; }
@@ -262,9 +289,6 @@ PAGE = r"""<!doctype html>
   .bar .fill { height:100%; width:0; background:var(--purple); transition:width .12s; }
   .bar.top .fill { background:var(--red); }
   .bar .pct { width:44px; text-align:right; font-variant-numeric:tabular-nums; opacity:.8; }
-  #result { font-size:34px; font-weight:700; text-align:center; margin-top:10px; min-height:44px; }
-  #seen { width:84px; height:84px; image-rendering:pixelated; border:1px solid #333; border-radius:4px; background:#000; }
-  .seen { display:flex; align-items:center; gap:10px; font-size:12px; opacity:.7; margin-top:12px; }
   #err { color:var(--amber); font-size:13px; min-height:18px; }
   .hide { display:none !important; }
   canvas.chart { background:#0e1730; border-radius:8px; display:block; }
@@ -285,17 +309,18 @@ PAGE = r"""<!doctype html>
   </header>
   <div id="model" class="hint" style="margin:-6px 0 0"></div>
 
-  <div id="view-draw" class="row">
-    <div class="card">
-      <canvas id="draw" width="280" height="280"></canvas>
+  <div id="view-draw" style="width:100%;max-width:980px;display:flex;flex-direction:column;gap:14px;align-items:center">
+    <div class="card" style="width:100%">
+      <div class="wrap"><canvas id="draw" width="960" height="280"></canvas><div id="boxes"></div></div>
       <div class="btns"><button id="clear">Löschen</button><button id="go">Vorhersage</button></div>
-      <div class="hint">Mit Maus oder Finger zeichnen &middot; Enter = raten &middot; Esc = löschen</div>
+      <div class="hint">Eine oder mehrere Ziffern nebeneinander zeichnen, mit etwas Abstand &middot; Enter = raten &middot; Esc = löschen</div>
     </div>
-    <div class="card">
-      <div class="bars" id="bars"></div>
-      <div id="result">Zeichne etwas …</div>
-      <div class="seen"><canvas id="seen" width="28" height="28"></canvas><span>So sieht das Modell die Zeichnung<br>(zentriert, 28×28)</span></div>
+    <div class="card" style="width:100%">
+      <div id="combined"></div>
+      <div id="tiles"></div>
+      <div class="hint">Jede gefundene Ziffer wird einzeln zentriert (28×28) und erkannt. Klick auf eine Kachel zeigt unten ihre Wahrscheinlichkeiten.</div>
     </div>
+    <div class="card"><div class="bars" id="bars"></div></div>
   </div>
 
   <div id="view-train" class="hide" style="width:100%;max-width:980px">
@@ -324,10 +349,11 @@ PAGE = r"""<!doctype html>
 
 <script>
 // ---- MNIST-Vorverarbeitung (reine Arrays, ohne Canvas -> testbar) ----------
-// gray: Float32Array W*W (0..1). Gibt Float32Array(784) oder null (leer).
-function prepareDigit(gray, W) {
-  var thr = 0.1, x0 = W, y0 = W, x1 = -1, y1 = -1, x, y;
-  for (y = 0; y < W; y++) for (x = 0; x < W; x++) if (gray[y*W+x] > thr) {
+// gray: Float32Array W*H (0..1, H = W wenn weggelassen). Gibt Float32Array(784) oder null (leer).
+function prepareDigit(gray, W, H) {
+  H = H || W;
+  var thr = 0.1, x0 = W, y0 = H, x1 = -1, y1 = -1, x, y;
+  for (y = 0; y < H; y++) for (x = 0; x < W; x++) if (gray[y*W+x] > thr) {
     if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
   }
   if (x1 < 0) return null;
@@ -358,13 +384,55 @@ function prepareDigit(gray, W) {
   }
   return out;
 }
+
+// Trennt eine breite Zeichnung in einzelne Ziffern (freie Anordnung, von links nach rechts).
+// gray: Float32Array W*H (0..1). Gibt [{x0, x1, px(784)}] zurueck.
+function segmentDigits(gray, W, H) {
+  var thr = 0.1, GAP = 10, MIN_INK = 40, col = new Float32Array(W), x, y;
+  for (y = 0; y < H; y++) for (x = 0; x < W; x++) if (gray[y*W+x] > thr) col[x]++;
+  var runs = [], start = -1, lastInk = -1;                       // Tintenspalten, kleine Luecken verschmelzen
+  for (x = 0; x < W; x++) if (col[x] > 0) {
+    if (start < 0) start = x; else if (x - lastInk > GAP + 1) { runs.push([start, lastInk]); start = x; }
+    lastInk = x;
+  }
+  if (start >= 0) runs.push([start, lastInk]);
+  function height(a, b) {
+    var t = H, bt = -1;
+    for (var yy = 0; yy < H; yy++) for (var xx = a; xx <= b; xx++) if (gray[yy*W+xx] > thr) { if (yy < t) t = yy; if (yy > bt) bt = yy; break; }
+    return bt - t + 1;
+  }
+  function split(a, b, out) {                                    // zu breit fuer eine Ziffer -> in n Teile, Schnitt am duennsten Punkt nahe der Mitte
+    var w = b - a + 1, h = height(a, b);
+    if (w > 30 && w > 1.15 * h) {
+      var n = Math.max(2, Math.round(w / (0.65 * h))), r = Math.floor(0.12 * w / n), from = a;
+      for (var k = 1; k < n; k++) {
+        var ideal = Math.round(a + w * k / n), best = ideal;
+        for (var xx = ideal - r; xx <= ideal + r; xx++) if (col[xx] < col[best]) best = xx;
+        out.push([from, best]); from = best + 1;
+      }
+      out.push([from, b]);
+    } else out.push([a, b]);
+  }
+  var parts = []; runs.forEach(function (r) { split(r[0], r[1], parts); });
+  var tallest = 0, result = [];
+  parts.forEach(function (r) { r.push(height(r[0], r[1])); if (r[2] > tallest) tallest = r[2]; });
+  parts.forEach(function (r) {
+    var ink = 0, sw = r[1] - r[0] + 1, i, j;
+    for (i = r[0]; i <= r[1]; i++) ink += col[i];
+    if (ink < MIN_INK || r[2] < 0.3 * tallest) return;           // Staubkorn / Punkt neben echten Ziffern
+    var crop = new Float32Array(sw * H);
+    for (j = 0; j < H; j++) for (i = 0; i < sw; i++) crop[j*sw+i] = gray[j*W + r[0] + i];
+    var px = prepareDigit(crop, sw, H);
+    if (px) result.push({x0: r[0], x1: r[1], px: px});
+  });
+  return result;
+}
 // ---- Ende Vorverarbeitung ---------------------------------------------------
 
 if (typeof document !== "undefined") (function () {
   var $ = function (id) { return document.getElementById(id); };
-  var W = 280, cv = $("draw"), ctx = cv.getContext("2d");
-  var seen = $("seen"), sctx = seen.getContext("2d");
-  var bars = $("bars"), result = $("result"), err = $("err");
+  var cv = $("draw"), ctx = cv.getContext("2d");
+  var bars = $("bars"), err = $("err");
   var rows = [], labels = [], st = null, pollTimer = null;
 
   function post(url, obj) {
@@ -382,15 +450,23 @@ if (typeof document !== "undefined") (function () {
   }
 
   // ---------------- Zeichnen ----------------
-  function clearCanvas() { ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, W); }
+  var CW = 960, CH = 280, boxes = $("boxes"), tiles = $("tiles"), combined = $("combined");
+  var selected = 0, shown = [];
+  function clearCanvas() { ctx.fillStyle = "#000"; ctx.fillRect(0, 0, CW, CH); }
+  function showBars(r) {
+    rows.forEach(function (row, i) {
+      row.className = "bar" + (r && i === r.digit ? " top" : "");
+      row.querySelector(".fill").style.width = r ? (r.probs[i]*100).toFixed(1) + "%" : "0";
+      row.querySelector(".pct").textContent = r ? (r.probs[i]*100).toFixed(0) + "%" : "0%";
+    });
+  }
   function reset() {
-    clearCanvas(); sctx.clearRect(0, 0, 28, 28); err.textContent = "";
-    result.textContent = "Zeichne etwas …"; result.style.color = "#fff";
-    rows.forEach(function (r) { r.className = "bar"; r.querySelector(".fill").style.width = "0"; r.querySelector(".pct").textContent = "0%"; });
+    clearCanvas(); boxes.innerHTML = ""; tiles.innerHTML = ""; shown = []; selected = 0; err.textContent = "";
+    combined.textContent = "Zeichne etwas …"; combined.style.color = "#fff"; combined.style.fontSize = "22px"; showBars(null);
   }
   ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = "#fff"; ctx.lineWidth = 22;
   var drawing = false, last = null, timer = null, busy = false, dirty = false;
-  function pos(e) { var r = cv.getBoundingClientRect(); return [(e.clientX-r.left)*W/r.width, (e.clientY-r.top)*W/r.height]; }
+  function pos(e) { var r = cv.getBoundingClientRect(); return [(e.clientX-r.left)*CW/r.width, (e.clientY-r.top)*CH/r.height]; }
   cv.addEventListener("pointerdown", function (e) {
     cv.setPointerCapture(e.pointerId); drawing = true; last = pos(e);
     ctx.beginPath(); ctx.moveTo(last[0], last[1]); ctx.lineTo(last[0]+0.01, last[1]); ctx.stroke(); e.preventDefault();
@@ -398,36 +474,49 @@ if (typeof document !== "undefined") (function () {
   cv.addEventListener("pointermove", function (e) {
     if (!drawing) return; var p = pos(e);
     ctx.beginPath(); ctx.moveTo(last[0], last[1]); ctx.lineTo(p[0], p[1]); ctx.stroke(); last = p;
-    if (!timer) timer = setTimeout(function () { timer = null; predict(); }, 200);
+    if (!timer) timer = setTimeout(function () { timer = null; predict(); }, 250);
   });
   function up() { if (drawing) { drawing = false; predict(); } }
   cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
 
   function grab() {
-    var data = ctx.getImageData(0, 0, W, W).data, g = new Float32Array(W*W);
+    var data = ctx.getImageData(0, 0, CW, CH).data, g = new Float32Array(CW*CH);
     for (var i = 0; i < g.length; i++) g[i] = data[i*4] / 255;
-    return prepareDigit(g, W);
+    return segmentDigits(g, CW, CH);
   }
-  function showSeen(px) {
-    var im = sctx.createImageData(28, 28);
+  function drawTile(c, px) {
+    var im = c.getContext("2d").createImageData(28, 28);
     for (var i = 0; i < 784; i++) { var v = Math.round(px[i]*255); im.data[i*4]=im.data[i*4+1]=im.data[i*4+2]=v; im.data[i*4+3]=255; }
-    sctx.putImageData(im, 0, 0);
+    c.getContext("2d").putImageData(im, 0, 0);
+  }
+  function select(i) {
+    selected = i; showBars(shown[i]);
+    Array.prototype.forEach.call(tiles.children, function (t, k) { t.classList.toggle("sel", k === i); });
+  }
+  function render(segs, res) {
+    boxes.innerHTML = ""; tiles.innerHTML = ""; var text = "", anyLow = false;
+    shown = segs.map(function (s, i) { return {digit: res[i].digit, probs: res[i].probs}; });
+    segs.forEach(function (s, i) {
+      var r = shown[i], conf = r.probs[r.digit], low = conf < 0.5; anyLow = anyLow || low; text += labels[r.digit];
+      var box = document.createElement("div"); box.className = "box" + (low ? " low" : "");
+      box.style.left = (s.x0/CW*100) + "%"; box.style.width = ((s.x1 - s.x0 + 1)/CW*100) + "%";
+      box.innerHTML = "<span></span>"; box.firstChild.textContent = labels[r.digit]; boxes.appendChild(box);
+      var t = document.createElement("div"); t.className = "tile" + (low ? " low" : "");
+      var c = document.createElement("canvas"); c.width = 28; c.height = 28; drawTile(c, s.px); t.appendChild(c);
+      t.insertAdjacentHTML("beforeend", "<b></b><i></i>"); t.querySelector("b").textContent = labels[r.digit];
+      t.querySelector("i").textContent = (conf*100).toFixed(0) + " %";
+      t.onclick = function () { select(i); }; tiles.appendChild(t);
+    });
+    combined.textContent = text; combined.style.fontSize = "40px"; combined.style.color = anyLow ? "#ffa62b" : "#e94560";
+    select(Math.min(selected, segs.length - 1));
   }
   function predict() {
     if (busy) { dirty = true; return; }
-    var px = grab(); if (!px) { reset(); return; }
-    showSeen(px); busy = true; err.textContent = "";
-    post("/predict", {pixels: Array.from(px)})
-      .then(function (o) {
-        var top = o.digit;
-        rows.forEach(function (r, i) {
-          r.className = "bar" + (i === top ? " top" : "");
-          r.querySelector(".fill").style.width = (o.probs[i]*100).toFixed(1) + "%";
-          r.querySelector(".pct").textContent = (o.probs[i]*100).toFixed(0) + "%";
-        });
-        result.textContent = labels[top] + "  (" + (o.probs[top]*100).toFixed(1) + "%)";
-        result.style.color = o.probs[top] > 0.5 ? "#e94560" : "#ffa62b";
-      })
+    var segs = grab();
+    if (!segs.length) { reset(); return; }
+    busy = true; err.textContent = "";
+    post("/predict_batch", {images: segs.map(function (s) { return Array.from(s.px); })})
+      .then(function (o) { render(segs, o.results); })
       .catch(function (e) { err.textContent = "Fehler: " + e.message; })
       .then(function () { busy = false; if (dirty) { dirty = false; predict(); } });
   }
@@ -540,7 +629,7 @@ if (typeof document !== "undefined") (function () {
   }
   buildBars(["0","1","2","3","4","5","6","7","8","9"]); reset(); refresh(true);
 })();
-if (typeof module !== "undefined") module.exports = { prepareDigit: prepareDigit };
+if (typeof module !== "undefined") module.exports = { prepareDigit: prepareDigit, segmentDigits: segmentDigits };
 </script></body></html>
 """
 
@@ -594,6 +683,13 @@ def make_handler(engine, trainer):
                         raise ValueError("erwarte 784 Pixel")
                     probs = engine.predict(np.clip(px, 0.0, 1.0))
                     return self._json(200, {"probs": [float(p) for p in probs], "digit": int(np.argmax(probs))})
+                if self.path == "/predict_batch":
+                    px = np.asarray(body["images"], dtype=np.float32)
+                    if px.ndim != 2 or px.shape[1] != 784 or not 1 <= len(px) <= 30:
+                        raise ValueError("erwarte 1 bis 30 Bilder mit je 784 Pixeln")
+                    probs = engine.predict_batch(np.clip(px, 0.0, 1.0))
+                    return self._json(200, {"results": [
+                        {"probs": [float(v) for v in p], "digit": int(np.argmax(p))} for p in probs]})
                 if self.path == "/use":
                     if trainer.running():
                         raise RuntimeError("Waehrend des Trainings nicht umschaltbar")

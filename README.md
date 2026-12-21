@@ -55,8 +55,9 @@ python3 draw_web.py          # CNN: Tabs "Zeichnen" und "Training"
 python3 draw_web.py --mlp    # MLP: nur Zeichnen
 ```
 
-- **Zeichnen:** Die Zeichnung wird wie bei MNIST ausgeschnitten, auf 20x20 skaliert und über den
-  Schwerpunkt zentriert; die Vorhersage kommt live. Die Kopfzeile zeigt, welche Modelldatei (mit Datum) geladen ist.
+- **Zeichnen:** Eine oder mehrere Ziffern frei nebeneinander zeichnen (mit etwas Abstand). Jede wird einzeln
+  wie bei MNIST ausgeschnitten, auf 20x20 skaliert und über den Schwerpunkt zentriert; die Vorhersage kommt live.
+  Sich berührende oder überlappende Ziffern werden nur grob getrennt. Die Kopfzeile zeigt, welche Modelldatei (mit Datum) geladen ist.
 - **Training:** Lernkurven live (Loss und Genauigkeit, Training vs. Test), danach Verwechslungsmatrix
   und Beispiele für falsch erkannte Bilder. Ein vorhandenes Modell wird vor dem Überschreiben als
   `*_alt_<datum>.keras` gesichert; bei "Stopp" wird nichts gespeichert.
