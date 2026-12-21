@@ -91,7 +91,7 @@ def cmd_draw(use_mlp=False):
     fig = Figure(figsize=(4.5, 4.5), dpi=100, facecolor="#16213e")
     ax = fig.add_subplot(111)
     ax.set_facecolor("#16213e")
-    bars = ax.barh(range(SIZE if SIZE <= 10 else 10), [0] * 10, color="#e94560", alpha=0.85)
+    bars = ax.barh(range(10), [0] * 10, color="#e94560", alpha=0.85)
     ax.set_yticks(range(10))
     ax.set_yticklabels([str(i) for i in range(10)], color="white", fontsize=12)
     ax.set_xlim(0, 1)
@@ -254,6 +254,10 @@ def cmd_visualize():
     model.compile(optimizer="adam", loss="sparse_categorical_crossentropy", metrics=["accuracy"])
 
     # --- Figure 1: Training live ---
+    import matplotlib.pyplot as plt
+    import matplotlib.gridspec as gridspec
+    from matplotlib.patches import FancyArrowPatch
+
     fig_train = plt.figure(figsize=(14, 7))
     fig_train.patch.set_facecolor("#1a1a2e")
     fig_train.canvas.manager.set_window_title("CNN Training - Live")
