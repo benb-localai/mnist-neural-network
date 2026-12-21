@@ -23,13 +23,12 @@ SIZE = 28  # 28x28-Zeichenraster
 
 
 # =====================================================================
-# Zeichen-App (Tkinter + matplotlib eingebettet)
+# Zeichen-App (Tkinter-Fenster)
 # =====================================================================
 
 def cmd_draw(use_mlp=False):
     """Eigenes Tkinter-Fenster: links zeichnen, rechts Vorhersage."""
     import tkinter as tk
-    from tkinter import messagebox
     import matplotlib
     matplotlib.use("TkAgg")
     from matplotlib.figure import Figure
@@ -46,14 +45,14 @@ def cmd_draw(use_mlp=False):
         from mnist_nn import NeuralNetwork, arr_to_num
         weights_path = "weights.npz"
         if not os.path.exists(weights_path):
-            print("  weights.npz nicht gefunden - erst 'python3 mnist_nn.py train' ausfuehren")
+            print("  weights.npz nicht gefunden — erst 'python3 mnist_nn.py train' ausfuehren")
             return
         nn = NeuralNetwork.load(weights_path)
     else:
         import tensorflow as tf
         model_path = "mnist_cnn.keras"
         if not os.path.exists(model_path):
-            print("  mnist_cnn.keras nicht gefunden - erst 'python3 keras_cnn.py train' ausfuehren")
+            print("  mnist_cnn.keras nicht gefunden — erst 'python3 keras_cnn.py train' ausfuehren")
             return
         model = tf.keras.models.load_model(model_path)
 
@@ -64,11 +63,10 @@ def cmd_draw(use_mlp=False):
 
     # --- Tkinter-Fenster ---
     root = tk.Tk()
-    root.title(f"Ziffern-Erkennung - {model_name}")
+    root.title(f"Ziffern-Erkennung — {model_name}")
     root.configure(bg="#1a1a2e")
     root.resizable(False, False)
 
-    # Pixelgroesse: 400x400 fuer 28x28 Zellen
     PX = 400 // SIZE  # 14 Pixel pro Zelle
     CANVAS_PX = PX * SIZE  # 392
 
@@ -104,7 +102,7 @@ def cmd_draw(use_mlp=False):
     mpl_canvas = FigureCanvasTkAgg(fig, master=right_frame)
     mpl_canvas.get_tk_widget().pack(fill="both", expand=True, padx=5, pady=5)
 
-    # --- Ergebnis-Label unter dem Diagramm ---
+    # --- Ergebnis-Label ---
     result_label = tk.Label(right_frame, text="Zeichne eine Ziffer ...",
                             font=("Helvetica", 28, "bold"), fg="white", bg="#16213e")
     result_label.pack(pady=(0, 10))
@@ -140,7 +138,7 @@ def cmd_draw(use_mlp=False):
 
         conf = probs[digit]
         result_label.config(
-            text=f"  {digit}  ({conf:.1%})",
+            text=f" {digit} ({conf:.1%})",
             fg="#e94560" if conf > 0.5 else "#ffa62b"
         )
         fig.canvas.draw_idle()
@@ -155,15 +153,13 @@ def cmd_draw(use_mlp=False):
                             width=12, relief="flat", cursor="hand2")
     btn_predict.pack(side="left", padx=8)
 
-    # --- Maus-Events auf dem Zeichen-Canvas ---
+    # --- Maus-Events ---
     def cell_from_event(event):
-        """Tkinter-Pixel -> (row, col) in 28x28."""
         col = int(event.x / PX)
         row = int(event.y / PX)
         return max(0, min(SIZE - 1, row)), max(0, min(SIZE - 1, col))
 
     def draw_dot(row, col):
-        """Weicher Pinselstrich um (row, col)."""
         r = 2
         for dy in range(-r, r + 1):
             for dx in range(-r, r + 1):
@@ -175,7 +171,6 @@ def cmd_draw(use_mlp=False):
                         canvas_data[py, px] = max(canvas_data[py, px], val)
 
     def draw_line(p0, p1):
-        """Interpolierte Linie zwischen zwei Zellen."""
         steps = max(int(np.sqrt((p1[0] - p0[0]) ** 2 + (p1[1] - p0[1]) ** 2)) * 3, 1)
         for t in np.linspace(0, 1, steps):
             r = int(p0[0] + t * (p1[0] - p0[0]))
@@ -183,7 +178,6 @@ def cmd_draw(use_mlp=False):
             draw_dot(r, c)
 
     def refresh_canvas():
-        """Zeichnet canvas_data als Pixel-Rechtecke."""
         draw_canvas.delete("all")
         for r in range(SIZE):
             for c in range(SIZE):
@@ -219,7 +213,6 @@ def cmd_draw(use_mlp=False):
     draw_canvas.bind("<B1-Motion>", on_move)
     draw_canvas.bind("<ButtonRelease-1>", on_release)
 
-    # Enter-Taste = Vorhersage
     root.bind("<Return>", lambda e: do_predict())
 
     print("Fenster geoeffnet. Zeichne eine Ziffer und druecke Enter!")
@@ -238,7 +231,7 @@ def cmd_visualize():
     x_train = x_train.astype("float32") / 255.0
     x_test = x_test.astype("float32") / 255.0
     x_train = x_train.reshape(-1, 28, 28, 1)
-    x_test = x_test.reshape(-1, 28, 28 - 1)
+    x_test = x_test.reshape(-1, 28, 28, -1)
 
     # Modell bauen (ohne Input-Layer)
     from tensorflow.keras import layers, models
@@ -251,160 +244,106 @@ def cmd_visualize():
     model.add(layers.Dense(64, activation="relu"))
     model.add(layers.Dropout(0.2))
     model.add(layers.Dense(10, activation="softmax"))
-    model.compile(optimizer="adam", loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+    model.compile(optimizer="adam", loss="sparse_categorical_crossentropy",
+                  metrics=["accuracy"])
 
-    # --- Figure 1: Training live ---
+    # --- Fenster 1: Training live ---
     import matplotlib.pyplot as plt
-    import matplotlib.gridspec as gridspec
-    from matplotlib.patches import FancyArrowPatch
 
     fig_train = plt.figure(figsize=(14, 7))
-    fig_train.patch.set_facecolor("#1a1a2e")
-    fig_train.canvas.manager.set_window_title("CNN Training - Live")
+    fig_train.suptitle("CNN Training — Live", fontsize=16, fontweight="bold")
 
-    gs1 = gridspec.GridSpec(2, 3, hspace=0.35, wspace=0.3)
-
+    gs1 = fig_train.add_gridspec(2, 3, height_ratios=[2, 1], hspace=0.35, wspace=0.3)
     ax_loss = fig_train.add_subplot(gs1[0, 0])
     ax_acc = fig_train.add_subplot(gs1[0, 1])
     ax_val = fig_train.add_subplot(gs1[0, 2])
 
-    for ax, title in [(ax_loss, "Loss"), (ax_acc, "Accuracy"), (ax_val, "Val Accuracy")]:
-        ax.set_facecolor("#16213e")
-        ax.set_title(title, color="white", fontsize=12)
-        ax.tick_params(colors="white")
+    # 3 Beispielbilder
+    sample_indices = [0, 1, 2]
+    for i, idx in enumerate(sample_indices):
+        ax_img = fig_train.add_subplot(gs1[1, i])
+        ax_img.imshow(x_test[idx].reshape(28, 28), cmap="gray")
+        ax_img.set_title(f"Testbild: {y_test[idx]}", fontsize=11)
+        ax_img.axis("off")
 
-    # Beispielbilder unten — 3 Bilder
-    sample_indices = np.random.choice(len(x_train), 3, replace=False)
-    for i in range(3):
-        ax = fig_train.add_subplot(gs1[1, i])
-        ax.set_facecolor("black")
-        ax.axis("off")
-        ax.imshow(x_train[sample_indices[i]].reshape(28, 28), cmap="gray")
-        ax.set_title(f"Label: {y_train[sample_indices[i]]}", color="white", fontsize=10)
-
-    fig_train.suptitle("CNN Training - Live", color="white", fontsize=15)
-
-    # --- Figure 2: Netzwerk-Gewichte ---
-    fig_net = plt.figure(figsize=(14, 8))
-    fig_net.patch.set_facecolor("#1a1a2e")
-    ax_net = fig_net.add_subplot(111)
-    ax_net.set_facecolor("#1a1a2e")
-    ax_net.axis("off")
-    ax_net.set_title("Netzwerk-Architektur & Gewichte", color="white", fontsize=15)
-
-    # --- Callback: nach jeder Epoche ---
-    history = {"loss": [], "acc": [], "val_acc": []}
+    loss_hist = []
+    acc_hist = []
+    val_acc_hist = []
+    epoch_num = [0]
 
     def on_epoch_end(epoch, logs):
-        history["loss"].append(logs.get("loss", 0))
-        history["acc"].append(logs.get("accuracy", 0))
-        history["val_acc"].append(logs.get("val_accuracy", 0))
+        epoch_num[0] = epoch + 1
+        loss_hist.append(logs.get("loss", 0))
+        acc_hist.append(logs.get("accuracy", 0))
+        val_acc_hist.append(logs.get("val_accuracy", 0))
 
-        epochs = range(1, len(history["loss"]) + 1)
-
-        ax_loss.clear()
-        ax_loss.set_facecolor("#16213e")
-        ax_loss.plot(epochs, history["loss"], "o-", color="#e94560", lw=2)
-        ax_loss.set_title("Loss", color="white")
-        ax_loss.tick_params(colors="white")
-
-        ax_acc.clear()
-        ax_acc.set_facecolor("#16213e")
-        ax_acc.plot(epochs, history["acc"], "o-", color="#0f3460", lw=2)
-        ax_acc.set_title("Train Accuracy", color="white")
-        ax_acc.tick_params(colors="white")
-
-        ax_val.clear()
-        ax_val.set_facecolor("#16213e")
-        ax_val.plot(epochs, history["val_acc"], "o-", color="#ffa62b", lw=2)
-        ax_val.set_title("Val Accuracy", color="white")
-        ax_val.tick_params(colors="white")
+        for ax, data, title, color in [
+            (ax_loss, loss_hist, "Loss", "#e94560"),
+            (ax_acc, acc_hist, "Accuracy", "#0f3460"),
+            (ax_val, val_acc_hist, "Val Accuracy", "#ffa62b"),
+        ]:
+            ax.clear()
+            ax.plot(range(1, len(data) + 1), data, "o-", color=color, linewidth=2)
+            ax.set_title(title, fontsize=13, fontweight="bold")
+            ax.set_xlabel("Epoche")
+            ax.grid(True, alpha=0.3)
+            if title == "Val Accuracy":
+                ax.set_ylim(0.9, 1.0)
 
         fig_train.canvas.draw_idle()
-        fig_net.canvas.draw_idle()
+        fig_train.canvas.flush_events()
 
-    # --- Netzwerk-Gewichte zeichnen ---
-    def draw_network():
-        ax_net.clear()
-        ax_net.set_facecolor("#1a1a2e")
-        ax_net.set_xlim(0, 10)
-        ax_net.set_ylim(0, 8)
-        ax_net.axis("off")
-
-        layer_defs = [
-            (0.5, "Input\n28x28", 28, "#4a9eff"),
-            (2.5, "Conv2D\n32 Filter", 16, "#e94560"),
-            (4.5, "Conv2D\n64 Filter", 16, "#ffa62b"),
-            (6.5, "Dense\n64", 20, "#0f3460"),
-            (8.5, "Output\n10", 10, "#53d769"),
-        ]
-
-        node_positions = {}
-
-        for li, (x, name, n_nodes, color) in enumerate(layer_defs):
-            spacing = min(6.0 / n_nodes, 0.4)
-            start_y = 4.0 - (n_nodes * spacing) / 2
-            positions = []
-            for ni in range(n_nodes):
-                y = start_y + ni * spacing
-                circle = plt.Circle((x, y), spacing * 0.35,
-                                     facecolor=color, edgecolor="white", lw=0.5, alpha=0.8)
-                ax_net.add_patch(circle)
-                positions.append((x, y))
-
-            node_positions[li] = positions
-            ax_net.text(x, 7.3, name, ha="center", va="center",
-                        color="white", fontsize=9, fontweight="bold")
-
-        # Verbindungen (stichprobenartig)
-        for li in range(len(layer_defs) - 1):
-            pos1 = node_positions[li]
-            pos2 = node_positions[li + 1]
-            n_show = min(8, len(pos1), len(pos2))
-            for i in range(n_show):
-                for j in range(n_show):
-                    p1 = pos1[int(i * len(pos1) / n_show)]
-                    p2 = pos2[int(j * len(pos2) / n_show)]
-                    arrow = FancyArrowPatch(
-                        p1, p2,
-                        arrowstyle="-",
-                        connectionstyle="arc3,rad=0.1",
-                        color="#ffffff",
-                        alpha=0.08,
-                        lw=0.5,
-                    )
-                    ax_net.add_patch(arrow)
-
-        # Gewichte-Heatmap der Conv2D-Layer
-        weights = model.layers[0].get_weights()[0]
-        if weights.ndim == 4:
-            n_filters = min(8, weights.shape[-1])
-            for fi in range(n_filters):
-                f = weights[:, :, :, fi]
-                if f.ndim == 3:
-                    f = f[:, :, 0]
-                ax_ins = fig_net.add_axes([0.5 + fi * 0.06, 0.02, 0.05, 0.12])
-                ax_ins.imshow(f, cmap="RdBu", vmin=-1, vmax=1)
-                ax_ins.set_title(f"F{fi}", color="white", fontsize=7)
-                ax_ins.tick_params(labelsize=5, colors="white")
-
-    draw_network()
-
-    # --- Training starten ---
-    print("Training (5 Epochen) - Fenster oeffnet sich ...")
-    model.fit(
-        x_train, y_train,
-        epochs=5,
-        batch_size=128,
-        validation_split=0.1,
-        verbose=1,
-        callbacks=[tf.keras.callbacks.LambdaCallback(on_epoch_end=on_epoch_end)],
-    )
-
-    draw_network()
-    fig_net.canvas.draw_idle()
+    model.fit(x_train, y_train, epochs=5, batch_size=128,
+              validation_split=0.1, callbacks=[tf.keras.callbacks.LambdaCallback(
+                  on_epoch_end=on_epoch_end)], verbose=1)
 
     print("\nFertig! Schliesse die Fenster zum Beenden.")
+
+    # --- Fenster 2: Netzwerk-Architektur ---
+    fig_net = plt.figure(figsize=(14, 6))
+    fig_net.suptitle("Netzwerk-Architektur & Gewichte", fontsize=16, fontweight="bold")
+
+    ax_arch = fig_net.add_subplot(1, 2, 1)
+    ax_arch.set_xlim(0, 10)
+    ax_arch.set_ylim(0, 10)
+    ax_arch.axis("off")
+
+    layers_info = [
+        ("Input\n(28x28)", 0.5, 5, 4),
+        ("Conv2D\n(32)", 2.5, 5, 3),
+        ("MaxPool", 4.0, 5, 2),
+        ("Conv2D\n(64)", 5.5, 5, 3),
+        ("MaxPool", 7.0, 5, 2),
+        ("Dense\n(64)", 8.5, 5, 3),
+        ("Output\n(10)", 9.5, 5, 2),
+    ]
+
+    for name, x, y, size in layers_info:
+        circle = plt.Circle((x, y), size * 0.4, fill=True,
+                            facecolor="#0f3460", edgecolor="#e94560", linewidth=2)
+        ax_arch.add_patch(circle)
+        ax_arch.text(x, y, name, ha="center", va="center",
+                     fontsize=7, fontweight="bold", color="white")
+
+    for i in range(len(layers_info) - 1):
+        x0 = layers_info[i][1] + layers_info[i][3] * 0.4
+        x1 = layers_info[i + 1][1] - layers_info[i + 1][3] * 0.4
+        ax_arch.annotate("", xy=(x1, 5), xytext=(x0, 5),
+                         arrowprops=dict(arrowstyle="->", color="#e94560", lw=2))
+
+    ax_heat = fig_net.add_subplot(1, 2, 2)
+    conv_weights = model.layers[0].get_weights()[0]
+    n_filters = conv_weights.shape[-1]
+    grid_size = int(np.ceil(np.sqrt(n_filters)))
+    for i in range(min(grid_size * grid_size, n_filters)):
+        row, col = divmod(i, grid_size)
+        ax_heat.imshow(conv_weights[:, :, 0, i], cmap="RdBu", vmin=-1, vmax=1)
+        ax_heat.set_xticks([])
+        ax_heat.set_yticks([])
+        ax_heat.text(col * 6 + 2.5, -0.5, f"F{i+1}", ha="center", fontsize=7)
+
+    ax_heat.set_title("Conv2D Filter (erste 32)", fontsize=12, fontweight="bold")
+    fig_net.tight_layout()
     plt.show()
 
 
@@ -418,9 +357,9 @@ if __name__ == "__main__":
         sys.exit(0)
 
     cmd = sys.argv[1]
+    use_mlp = "--mlp" in sys.argv
 
     if cmd == "draw":
-        use_mlp = "--mlp" in sys.argv
         cmd_draw(use_mlp)
     elif cmd == "visualize":
         cmd_visualize()
