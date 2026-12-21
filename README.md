@@ -45,6 +45,17 @@ python3 draw_predict.py draw --mlp
 - **Enter** oder **"Vorhersage"** = Zahl erraten
 - **"Löschen"** = Canvas leeren
 
+### Zeichnen im Browser (ohne Tkinter)
+
+Falls das Tkinter-Fenster leer bleibt (z. B. auf neueren macOS-Versionen), gibt es `draw_web.py`:
+Python startet einen lokalen Server, gezeichnet wird in einer Webseite. Die Zeichnung wird wie bei
+MNIST ausgeschnitten, auf 20x20 skaliert und über den Schwerpunkt zentriert.
+
+```bash
+python3 draw_web.py          # CNN
+python3 draw_web.py --mlp    # MLP
+```
+
 ## 🎨 Training visualisieren
 
 Zeigt das CNN-Training live: Loss/Accuracy-Charts, Beispielbilder und die Netzwerk-Architektur mit Gewichten:

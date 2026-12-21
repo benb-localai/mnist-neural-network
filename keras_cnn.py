@@ -26,7 +26,7 @@ def load_data():
     x_test = x_test.astype("float32") / 255.0
     # Channel-Dimension für Conv2D: (N, 28, 28, 1)
     x_train = x_train.reshape(-1, 28, 28, 1).astype("float32")
-    x_test = x_test.reshape(-1, 28, 28, -1).astype("float32")
+    x_test = x_test.reshape(-1, 28, 28, 1).astype("float32")
     return (x_train, y_train), (x_test, y_test)
 
 

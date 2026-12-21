@@ -126,7 +126,7 @@ def cmd_draw(use_mlp=False):
         img = canvas_data.copy()
         if use_mlp:
             from mnist_nn import arr_to_num
-            flat = img.flatten() / 255.0
+            flat = img.flatten()  # canvas_data ist schon 0..1
             probs = nn.predict(flat)
             digit = arr_to_num(probs)
         else:
@@ -233,7 +233,7 @@ def cmd_visualize():
     x_train = x_train.astype("float32") / 255.0
     x_test = x_test.astype("float32") / 255.0
     x_train = x_train.reshape(-1, 28, 28, 1)
-    x_test = x_test.reshape(-1, 28, 28 - 1)
+    x_test = x_test.reshape(-1, 28, 28, 1)
 
     # Modell bauen (ohne Input-Layer)
     from tensorflow.keras import layers, models
