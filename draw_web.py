@@ -19,12 +19,18 @@ import json
 import os
 import sys
 import threading
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def file_info(path):
+    """z. B. 'mnist_cnn.keras vom 21.12.2026 17:03' - damit man sieht, welches Training geladen ist."""
+    return f"{os.path.basename(path)} vom {time.strftime('%d.%m.%Y %H:%M', time.localtime(os.path.getmtime(path)))}"
 
 
 # =====================================================================
@@ -39,7 +45,7 @@ def load_predictor(use_mlp):
         if not os.path.exists(path):
             sys.exit("weights.npz fehlt - erst 'python3 mnist_nn.py train' ausfuehren")
         nn = NeuralNetwork.load(path)
-        name = "MLP (numpy)"
+        name = f"MLP (numpy) - {file_info(path)}"
 
         def predict(px):
             return np.asarray(nn.predict(px), dtype=float)   # px ist schon 0..1
@@ -54,7 +60,7 @@ def load_predictor(use_mlp):
     def predict(px):
         x = px.reshape(1, 28, 28, 1).astype("float32")
         return model.predict(x, verbose=0)[0].astype(float)
-    return "CNN (Keras)", predict
+    return f"CNN (Keras) - {file_info(path)}", predict
 
 
 # =====================================================================
@@ -273,7 +279,7 @@ def main():
     args = ap.parse_args()
 
     name, predict = load_predictor(args.mlp)
-    print(f"Modell: {name}")
+    print(f"Modell: {name}\n  Pfad: {HERE}")
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(name, predict))
     url = f"http://127.0.0.1:{args.port}/"
     print(f"Laeuft auf {url}  (Strg+C zum Beenden)")
