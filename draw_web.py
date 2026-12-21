@@ -529,7 +529,7 @@ PAGE = r"""<!doctype html>
     <div class="card" style="width:100%">
       <div class="wrap"><canvas id="draw" width="960" height="280"></canvas><div id="boxes"></div></div>
       <div class="btns"><button id="clear">Löschen</button><button id="go">Vorhersage</button></div>
-      <div class="hint">Eine oder mehrere Ziffern nebeneinander zeichnen, mit etwas Abstand &middot; Enter = raten &middot; Esc = löschen</div>
+      <div class="hint">Zeichen nebeneinander schreiben &middot; zwischen zwei Zeichen absetzen (sie dürfen sich berühren) &middot; Enter = raten &middot; Esc = löschen</div>
     </div>
     <div class="card" style="width:100%">
       <div id="combined"></div>
@@ -610,7 +610,9 @@ function prepareDigit(gray, W, H, box) {
 
 // Trennt eine breite Zeichnung in einzelne Ziffern (freie Anordnung, von links nach rechts).
 // gray: Float32Array W*H (0..1). Gibt [{x0, x1, px(784)}] zurueck. box wie bei prepareDigit.
-function segmentDigits(gray, W, H, box) {
+// ratio: ab dieser Breite (im Verhaeltnis zur Hoehe) wird geteilt; unit: typische Zeichenbreite (Hoehe = 1).
+function segmentDigits(gray, W, H, box, ratio, unit) {
+  ratio = ratio || 1.15; unit = unit || 0.65;
   var thr = 0.1, GAP = 10, MIN_INK = 40, col = new Float32Array(W), x, y;
   for (y = 0; y < H; y++) for (x = 0; x < W; x++) if (gray[y*W+x] > thr) col[x]++;
   var runs = [], start = -1, lastInk = -1;                       // Tintenspalten, kleine Luecken verschmelzen
@@ -626,8 +628,8 @@ function segmentDigits(gray, W, H, box) {
   }
   function split(a, b, out) {                                    // zu breit fuer eine Ziffer -> in n Teile, Schnitt am duennsten Punkt nahe der Mitte
     var w = b - a + 1, h = height(a, b);
-    if (w > 30 && w > 1.15 * h) {
-      var n = Math.max(2, Math.round(w / (0.65 * h))), r = Math.floor(0.12 * w / n), from = a;
+    if (w > 30 && w > ratio * h) {
+      var n = Math.max(2, Math.round(w / (unit * h))), r = Math.floor(0.12 * w / n), from = a;
       for (var k = 1; k < n; k++) {
         var ideal = Math.round(a + w * k / n), best = ideal;
         for (var xx = ideal - r; xx <= ideal + r; xx++) if (col[xx] < col[best]) best = xx;
@@ -649,6 +651,32 @@ function segmentDigits(gray, W, H, box) {
     if (px) result.push({x0: r[0], x1: r[1], px: px});
   });
   return result;
+}
+
+// Ordnet Striche (je [[x,y],...]) zu Zeichen, in der Reihenfolge des Zeichnens: Ein Strich haengt sich an das
+// Zeichen, mit dem er sich waagerecht am staerksten ueberdeckt (mindestens zur Haelfte des schmaleren) und das
+// senkrecht nah liegt (i-Punkt, T-Balken, Kreuz). Sonst beginnt er ein neues Zeichen. So bleiben sich nur
+// beruehrende Zeichen getrennt, und ein Strich zwischen zwei Zeichen zieht sie nicht zusammen.
+// Gibt [{ids, x0, x1, y0, y1}] von links nach rechts zurueck. R = Pinselradius.
+function groupStrokes(strokes, R) {
+  var groups = [];
+  strokes.forEach(function (st, id) {
+    var a = 1e9, b = -1e9, c = 1e9, d = -1e9;
+    st.forEach(function (p) { if (p[0] < a) a = p[0]; if (p[0] > b) b = p[0]; if (p[1] < c) c = p[1]; if (p[1] > d) d = p[1]; });
+    var S = {x0: a - R, x1: b + R, y0: c - R, y1: d + R}, best = null, bestScore = 0;
+    groups.forEach(function (g) {
+      var ov = Math.min(S.x1, g.x1) - Math.max(S.x0, g.x0), mw = Math.min(S.x1 - S.x0, g.x1 - g.x0);
+      var gap = Math.max(0, Math.max(S.y0, g.y0) - Math.min(S.y1, g.y1)), mh = Math.max(S.y1 - S.y0, g.y1 - g.y0);
+      var score = ov > 0 ? ov / mw : 0;
+      if (score >= 0.5 && gap <= 0.5 * mh && score > bestScore) { best = g; bestScore = score; }
+    });
+    if (!best) { groups.push({ids: [id], x0: S.x0, x1: S.x1, y0: S.y0, y1: S.y1}); return; }
+    best.ids.push(id); best.x0 = Math.min(best.x0, S.x0); best.x1 = Math.max(best.x1, S.x1);
+    best.y0 = Math.min(best.y0, S.y0); best.y1 = Math.max(best.y1, S.y1);
+  });
+  groups.forEach(function (g) { g.x0 = Math.floor(g.x0); g.x1 = Math.ceil(g.x1); });
+  groups.sort(function (p, q) { return p.x0 - q.x0; });
+  return groups;
 }
 // ---- Ende Vorverarbeitung ---------------------------------------------------
 
@@ -676,7 +704,7 @@ if (typeof document !== "undefined") (function () {
 
   // ---------------- Zeichnen ----------------
   var CW = 960, CH = 280, boxes = $("boxes"), tiles = $("tiles"), combined = $("combined");
-  var selected = 0, shown = [], boxSize = 20, ownCount = 0;
+  var selected = 0, shown = [], boxSize = 20, ownCount = 0, strokes = [];
   function clearCanvas() { ctx.fillStyle = "#000"; ctx.fillRect(0, 0, CW, CH); }
   function showBars(r) {
     rows.forEach(function (row, i) {
@@ -686,28 +714,51 @@ if (typeof document !== "undefined") (function () {
     });
   }
   function reset() {
-    clearCanvas(); boxes.innerHTML = ""; tiles.innerHTML = ""; shown = []; selected = 0; err.textContent = "";
+    clearCanvas(); strokes = []; boxes.innerHTML = ""; tiles.innerHTML = ""; shown = []; selected = 0; err.textContent = "";
     combined.textContent = "Zeichne etwas …"; combined.style.color = "#fff"; combined.style.fontSize = "22px"; showBars(null);
   }
   ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = "#fff"; ctx.lineWidth = 22;
   var drawing = false, last = null, timer = null, busy = false, dirty = false;
   function pos(e) { var r = cv.getBoundingClientRect(); return [(e.clientX-r.left)*CW/r.width, (e.clientY-r.top)*CH/r.height]; }
   cv.addEventListener("pointerdown", function (e) {
-    cv.setPointerCapture(e.pointerId); drawing = true; last = pos(e);
+    cv.setPointerCapture(e.pointerId); drawing = true; last = pos(e); strokes.push([last.slice()]);
     ctx.beginPath(); ctx.moveTo(last[0], last[1]); ctx.lineTo(last[0]+0.01, last[1]); ctx.stroke(); e.preventDefault();
   });
   cv.addEventListener("pointermove", function (e) {
     if (!drawing) return; var p = pos(e);
-    ctx.beginPath(); ctx.moveTo(last[0], last[1]); ctx.lineTo(p[0], p[1]); ctx.stroke(); last = p;
+    ctx.beginPath(); ctx.moveTo(last[0], last[1]); ctx.lineTo(p[0], p[1]); ctx.stroke(); last = p; strokes[strokes.length - 1].push(p);
     if (!timer) timer = setTimeout(function () { timer = null; predict(); }, 250);
   });
   function up() { if (drawing) { drawing = false; predict(); } }
   cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
 
+  var rc = document.createElement("canvas");
+  function renderGroup(g) {                       // nur die Striche dieses Zeichens neu zeichnen (Nachbarn bleiben draussen)
+    var w = Math.max(1, g.x1 - g.x0 + 1); rc.width = w; rc.height = CH;
+    var c = rc.getContext("2d"); c.fillStyle = "#000"; c.fillRect(0, 0, w, CH);
+    c.lineCap = "round"; c.lineJoin = "round"; c.strokeStyle = "#fff"; c.lineWidth = 22;
+    g.ids.forEach(function (id) {
+      var pts = strokes[id]; c.beginPath(); c.moveTo(pts[0][0] - g.x0, pts[0][1]);
+      if (pts.length === 1) c.lineTo(pts[0][0] - g.x0 + 0.01, pts[0][1]);
+      for (var k = 1; k < pts.length; k++) c.lineTo(pts[k][0] - g.x0, pts[k][1]);
+      c.stroke();
+    });
+    var d = c.getImageData(0, 0, w, CH).data, gr = new Float32Array(w * CH);
+    for (var i = 0; i < gr.length; i++) gr[i] = d[i*4] / 255;
+    return {gray: gr, w: w};
+  }
   function grab() {
-    var data = ctx.getImageData(0, 0, CW, CH).data, g = new Float32Array(CW*CH);
-    for (var i = 0; i < g.length; i++) g[i] = data[i*4] / 255;
-    return segmentDigits(g, CW, CH, boxSize);
+    var groups = groupStrokes(strokes, 11), tallest = 0, out = [];
+    groups.forEach(function (g) { tallest = Math.max(tallest, g.y1 - g.y0); });
+    groups.forEach(function (g) {
+      var h = g.y1 - g.y0; if (h < 30 || h < 0.3 * tallest) return;     // Punkt/Fleck neben echten Zeichen
+      var r = renderGroup(g);
+      segmentDigits(r.gray, r.w, CH, boxSize, 1.9, 0.9).forEach(function (sg) {   // nur sehr breite Einzelstriche werden noch geteilt
+        out.push({x0: sg.x0 + g.x0, x1: sg.x1 + g.x0, px: sg.px});
+      });
+    });
+    out.sort(function (p, q) { return p.x0 - q.x0; });
+    return out;
   }
   function drawTile(c, px) {
     var im = c.getContext("2d").createImageData(28, 28);
@@ -872,7 +923,7 @@ if (typeof document !== "undefined") (function () {
   }
   buildBars(["0","1","2","3","4","5","6","7","8","9"]); reset(); refresh(true);
 })();
-if (typeof module !== "undefined") module.exports = { prepareDigit: prepareDigit, segmentDigits: segmentDigits };
+if (typeof module !== "undefined") module.exports = { prepareDigit: prepareDigit, segmentDigits: segmentDigits, groupStrokes: groupStrokes };
 </script></body></html>
 """
 
