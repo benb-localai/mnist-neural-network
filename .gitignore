@@ -7,3 +7,7 @@ mnist_data/
 emnist_data/
 own_samples/
 *.meta.json
+
+lidar_steer*.keras
+lidar_steer*.keras.meta.json
+lidar_own.npz

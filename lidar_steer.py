@@ -2,21 +2,22 @@
 """
 lidar_steer.py - kleines Lenk-Netz fuer das RC-Car (nur Lenkung, erste Stufe)
 
-Das Netz sieht einen kleinen Ausschnitt um das Auto (1,5 m Durchmesser, oben = vorn,
-Auto in der Mitte, 64x64 Pixel) und eine Zielrichtung (Winkel zum naechsten Wegpunkt).
-Es gibt die Lenkrichtung zurueck: Winkel -180..180 (0 = geradeaus, 180 = zurueck).
+Das Netz sieht einen kleinen Ausschnitt um den LIDAR (1,5 m Durchmesser, oben = vorn,
+64x64 Pixel) und eine Zielrichtung (Winkel zum naechsten Wegpunkt).
+Das Auto sitzt so im Bild: Lidar in der Mitte, vorn 15 cm, hinten 45 cm, seitlich je 15 cm.
 
 Kanal 1 = Lidar-Punkte, Kanal 2 = Strahl in Zielrichtung.
-Ausgabe = 36 Winkelstufen (je 10 Grad, Stufe 0 ist "geradeaus").
+Ausgabe = 39 Klassen: Lenkrichtung -90..90 Grad in 5-Grad-Schritten (0 = geradeaus),
+         dazu "zurueck" und "Stopp".
 
 Lehrer (nur zum Beschriften): von allen freien Richtungen die, die der Zielrichtung am
-naechsten ist. Keine freie Richtung = 180 (zurueck). Der Lehrer arbeitet NUR auf dem Bild,
-also auch auf gemalten oder echten Bildern.
+naechsten ist. Keine freie Richtung vorwaerts: zurueck, wenn hinten frei, sonst Stopp.
+Der Lehrer arbeitet NUR auf dem Bild, also auch auf gemalten oder echten Bildern.
 
 Start:   python3 lidar_steer.py            (Browser oeffnet sich, 127.0.0.1:8778)
-Daten:   Zufallsszenen werden selbst erzeugt - echte Scans koennen spaeter ueber /scan
-         (Liste von 360 Abstaenden in Metern, Index = Grad, 0 = vorn, im Uhrzeigersinn)
-         eingespeist werden.
+Eigene Beispiele: Bild malen, richtige Richtung waehlen, "Beispiel speichern", dann
+         "Mit eigenen nachtrainieren". Echte Scans gehen ueber /scan
+         (360 Abstaende in Metern, Index = Grad, 0 = vorn, im Uhrzeigersinn).
 """
 import argparse
 import json
@@ -31,31 +32,38 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_PATH = os.path.join(HERE, "lidar_steer.keras")
 META_PATH = MODEL_PATH + ".meta.json"
+OWN_PATH = os.path.join(HERE, "lidar_own.npz")
 
 S = 64                      # Bildgroesse in Pixeln
 R = 0.75                    # Radius des Ausschnitts in Metern (1,5 m Durchmesser)
 M = 2 * R / S               # Meter pro Pixel
-NB = 36                     # Winkelstufen (je 10 Grad)
-W = 360.0 / NB              # Grad pro Stufe
 
-# Lehrer: Korridor in Fahrtrichtung, der frei sein muss
-T_NEAR, T_FAR, T_HALF = 0.06, 0.45, 0.12
-CAND = np.arange(-180, 180, 5)
-CA = np.deg2rad(CAND)
+# Auto relativ zum Lidar (Meter)
+BODY_F, BODY_B, BODY_H = 0.15, 0.45, 0.15
+MARGIN_F, MARGIN_B, HALF_W = 0.30, 0.20, 0.20     # Sicherheitsraum (vorwaerts / rueckwaerts / seitlich)
+
+FWD = np.arange(-90, 91, 5)                        # Lenkrichtungen vorwaerts
+NF = len(FWD)                                      # 37
+BACK, STOP = NF, NF + 1
+NB = NF + 2                                        # 39 Klassen
+CA = np.deg2rad(FWD)
 ANG = np.deg2rad(np.arange(360))
-DIR = np.stack([np.cos(ANG), np.sin(ANG)], 1)          # (vorn, rechts)
+DIR = np.stack([np.cos(ANG), np.sin(ANG)], 1)      # (vorn, rechts)
 
 
 def wrap(a):
     return (np.asarray(a) + 180.0) % 360.0 - 180.0
 
 
-def bin_of(angle):
-    return int(round(angle / W)) % NB
+def action_of(k):
+    """Klasse -> (Art, Winkel)"""
+    if k < NF:
+        return "vor", float(FWD[k])
+    return ("zurueck", 180.0) if k == BACK else ("stopp", None)
 
 
-def angle_of(k):
-    return float((k if k <= NB // 2 else k - NB) * W)
+def mirror_class(k):
+    return NF - 1 - k if k < NF else k
 
 
 # ----------------------------------------------------------------- Szenen / Bild
@@ -81,10 +89,13 @@ def cast(segs, circs):
     return out
 
 
-def _seg_dist0(x1, y1, x2, y2):
-    ex, ey = x2 - x1, y2 - y1
-    t = np.clip(-(x1 * ex + y1 * ey) / (ex * ex + ey * ey + 1e-12), 0, 1)
-    return float(np.hypot(x1 + t * ex, y1 + t * ey))
+def in_body(f, r, pad=0.0):
+    return (f < BODY_F + pad) & (f > -BODY_B - pad) & (np.abs(r) < BODY_H + pad)
+
+
+def _seg_hits_body(x1, y1, x2, y2):
+    t = np.linspace(0, 1, 40)
+    return bool(in_body(x1 + t * (x2 - x1), y1 + t * (y2 - y1), 0.04).any())
 
 
 def random_scene(rng):
@@ -94,14 +105,17 @@ def random_scene(rng):
             cx, cy = rng.uniform(-1, 1, 2)
             L, th = rng.uniform(0.3, 2.0), rng.uniform(0, np.pi)
             s = (cx - L / 2 * np.cos(th), cy - L / 2 * np.sin(th), cx + L / 2 * np.cos(th), cy + L / 2 * np.sin(th))
-            if _seg_dist0(*s) > 0.1:
+            if not _seg_hits_body(*s):
                 segs.append(s)
                 break
     for _ in range(int(rng.integers(0, 4))):
-        d, a = rng.uniform(0.15, 0.9), rng.uniform(0, 2 * np.pi)
-        r = min(rng.uniform(0.04, 0.2), d - 0.1)
-        if r >= 0.03:
-            circs.append((d * np.cos(a), d * np.sin(a), r))
+        d, a = rng.uniform(0.1, 0.9), rng.uniform(0, 2 * np.pi)
+        r = rng.uniform(0.04, 0.2)
+        cf, cr = d * np.cos(a), d * np.sin(a)
+        df = max(-BODY_B - cf, cf - BODY_F, 0.0)
+        dr = max(abs(cr) - BODY_H, 0.0)
+        if np.hypot(df, dr) > r + 0.04:                      # Kreis beruehrt das Auto nicht
+            circs.append((cf, cr, r))
     ranges = cast(segs, circs)
     ranges = ranges + rng.normal(0, 0.01, 360)                  # Messrauschen
     ranges[rng.random(360) < 0.03] = np.inf                     # ausgefallene Strahlen
@@ -139,28 +153,49 @@ def stack(img, goal):
 
 
 # ----------------------------------------------------------------- Lehrer
-def free_mask(img):
-    """Fuer jede Kandidaten-Richtung: ist der Korridor davor frei?"""
+def body_ext(a):
+    """Abstand vom Lidar bis zum Rand des Autos in Richtung a (Grad)."""
+    c, sn = np.cos(np.deg2rad(a)), np.sin(np.deg2rad(a))
+    tx = BODY_F / c if c > 1e-9 else (BODY_B / -c if c < -1e-9 else np.inf)
+    ty = BODY_H / abs(sn) if abs(sn) > 1e-9 else np.inf
+    return min(tx, ty)
+
+
+def points(img):
     ys, xs = np.nonzero(img > 0)
-    f, r = (S / 2 - ys) * M, (xs - S / 2) * M
-    c, s = np.cos(CA)[:, None], np.sin(CA)[:, None]
-    d = f[None] * c + r[None] * s
-    l = -f[None] * s + r[None] * c
-    blocked = ((d > T_NEAR) & (d < T_FAR) & (np.abs(l) < T_HALF)).any(1)
-    return ~blocked
+    return (S / 2 - ys) * M, (xs - S / 2) * M
 
 
-def teacher(img, goal, free=None):
-    free = free_mask(img) if free is None else free
-    if not free.any():
-        return 180.0
-    diff = np.abs(wrap(CAND - goal)).astype(float)
-    diff[~free] = np.inf
-    return float(CAND[int(np.argmin(diff))])
+def blocked(f, r, a):
+    ar = np.deg2rad(a)
+    c, sn = np.cos(ar), np.sin(ar)
+    d, l = f * c + r * sn, -f * sn + r * c
+    margin = MARGIN_F if abs(a) <= 90 else MARGIN_B
+    hit = (d > 0) & (d < body_ext(a) + margin) & (np.abs(l) < HALF_W) & ~in_body(f, r, 0.02)
+    return bool(hit.any())
 
 
-def is_free(free, angle):
-    return bool(free[int(np.argmin(np.abs(wrap(CAND - angle))))])
+def free_sets(img):
+    """(frei vorwaerts [37], frei rueckwaerts) fuer das Bild."""
+    f, r = points(img)
+    ff = np.array([not blocked(f, r, a) for a in FWD])
+    return ff, not blocked(f, r, 180.0)
+
+
+def teacher_class(free, goal):
+    ff, fb = free
+    if ff.any():
+        diff = np.abs(wrap(FWD - goal)).astype(float)
+        diff[~ff] = np.inf
+        return int(np.argmin(diff))
+    return BACK if fb else STOP
+
+
+def class_free(free, k):
+    ff, fb = free
+    if k < NF:
+        return bool(ff[k])
+    return bool(fb) if k == BACK else True
 
 
 def make_dataset(n_scenes, per_scene=3, seed=0, progress=None):
@@ -168,11 +203,11 @@ def make_dataset(n_scenes, per_scene=3, seed=0, progress=None):
     X, Y, G = [], [], []
     for i in range(n_scenes):
         img = render(random_scene(rng))
-        free = free_mask(img)
+        free = free_sets(img)
         for _ in range(per_scene):
             goal = rng.uniform(-60, 60) if rng.random() < 0.5 else rng.uniform(-180, 180)
             X.append(stack(img, goal))
-            Y.append(bin_of(teacher(img, goal, free)))
+            Y.append(teacher_class(free, goal))
             G.append(goal)
         if progress and i % 250 == 0:
             progress(i, n_scenes)
@@ -196,6 +231,47 @@ def build_model():
     return m
 
 
+def mirror_x(x):
+    return np.roll(np.flip(x, axis=1), 1, axis=1)          # links <-> rechts um die Lidar-Mitte
+
+
+class Own:
+    """Eigene Beispiele (Bild + Ziel + richtige Klasse), jeweils mit Spiegelbild."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.X = np.zeros((0, S, S, 2), np.uint8)
+        self.Y = np.zeros((0,), np.int32)
+        if os.path.exists(OWN_PATH):
+            try:
+                d = np.load(OWN_PATH)
+                self.X, self.Y = d["X"], d["Y"]
+            except Exception:
+                pass
+
+    def count(self):
+        return len(self.Y) // 2
+
+    def _save(self):
+        tmp = OWN_PATH + ".tmp.npz"
+        np.savez_compressed(tmp, X=self.X, Y=self.Y)
+        os.replace(tmp, OWN_PATH)
+
+    def add(self, img, goal, k):
+        x = stack(img, goal)
+        with self.lock:
+            self.X = np.concatenate([self.X, x[None], mirror_x(x)[None]])
+            self.Y = np.concatenate([self.Y, [k, mirror_class(k)]]).astype(np.int32)
+            self._save()
+        return self.count()
+
+    def undo(self):
+        with self.lock:
+            if len(self.Y) >= 2:
+                self.X, self.Y = self.X[:-2], self.Y[:-2]
+                self._save()
+        return self.count()
+
+
 class Engine:
     def __init__(self):
         self.model = None
@@ -214,14 +290,24 @@ class Engine:
             self.meta = {}
 
     def probs(self, img, goal):
-        if self.model is None:
-            return None
         return self.model.predict(stack(img, goal)[None], verbose=0)[0]
 
 
+def evaluate(model, X, Y):
+    pred = model.predict(X, verbose=0).argmax(1)
+    exact = float((pred == Y).mean())
+    near = float(((pred == Y) | ((pred < NF) & (Y < NF) & (np.abs(pred - Y) <= 1))).mean())
+    safe = float(np.mean([class_free(free_sets(x[..., 0]), int(p)) for x, p in zip(X, pred)]))
+    return {"exact": exact, "within1": near, "free": safe, "val_n": int(len(X))}
+
+
+def fmt(r):
+    return f"genau {r['exact']:.1%} | max. 1 Stufe daneben {r['within1']:.1%} | Richtung frei {r['free']:.1%}"
+
+
 class Trainer:
-    def __init__(self, engine):
-        self.engine = engine
+    def __init__(self, engine, own):
+        self.engine, self.own = engine, own
         self.lock = threading.Lock()
         self.state = {"running": False, "phase": "", "epoch": 0, "epochs": 0, "history": [], "message": "", "result": None}
         self.stop_flag = False
@@ -234,23 +320,41 @@ class Trainer:
         with self.lock:
             self.state.update(kw)
 
-    def start(self, scenes, epochs):
+    def start(self, scenes, epochs, mode):
         if self.state["running"]:
-            return False
+            return False, "laeuft schon"
+        if mode == "finetune":
+            if self.engine.model is None:
+                return False, "Erst normal trainieren (noch kein Modell)"
+            if self.own.count() < 3:
+                return False, "Mindestens 3 eigene Beispiele speichern"
         self.stop_flag = False
         self._set(running=True, phase="Daten", epoch=0, epochs=epochs, history=[], message="Szenen werden erzeugt ...", result=None)
-        threading.Thread(target=self._run, args=(scenes, epochs), daemon=True).start()
-        return True
+        threading.Thread(target=self._run, args=(scenes, epochs, mode), daemon=True).start()
+        return True, ""
 
-    def _run(self, scenes, epochs):
+    def _run(self, scenes, epochs, mode):
         try:
             from tensorflow import keras
+            ft = mode == "finetune"
             X, Y, _ = make_dataset(scenes, 3, 1, lambda i, n: self._set(message=f"Szenen {i}/{n}"))
-            nval = int(len(X) * 0.1) // 3 * 3                    # Validierung = ganze Szenen am Ende
+            nval = int(len(X) * 0.1) // 3 * 3                    # Pruefung = ganze Szenen am Ende
             Xt, Yt, Xv, Yv = X[:-nval], Y[:-nval], X[-nval:], Y[-nval:]
-            counts = np.bincount(Yt, minlength=NB)
-            self._set(phase="Training", message=f"{len(Xt)} Trainings-, {len(Xv)} Pruefbilder", counts=counts.tolist())
-            model = build_model()
+            if ft:
+                model = self.engine.model
+                ox, oy = self.own.X.copy(), self.own.Y.copy()
+                before_own = float((model.predict(ox, verbose=0).argmax(1) == oy).mean())
+                before = evaluate(model, Xv, Yv)
+                backup = MODEL_PATH.replace(".keras", time.strftime("_alt_%Y%m%d-%H%M%S.keras"))
+                model.save(backup)
+                Xt = np.concatenate([Xt] + [ox] * 20)
+                Yt = np.concatenate([Yt] + [oy] * 20)
+                perm = np.random.default_rng(0).permutation(len(Xt))
+                Xt, Yt = Xt[perm], Yt[perm]
+                model.compile(optimizer=keras.optimizers.Adam(1e-4), loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+            else:
+                model = build_model()
+            self._set(phase="Nachtrainieren" if ft else "Training", message=f"{len(Xt)} Trainings-, {len(Xv)} Pruefbilder")
             tr = self
 
             class CB(keras.callbacks.Callback):
@@ -264,22 +368,20 @@ class Trainer:
             model.fit(Xt, Yt, validation_data=(Xv, Yv), epochs=epochs, batch_size=64, verbose=0, callbacks=[CB()])
             if self.stop_flag:
                 self._set(running=False, phase="Abgebrochen", message="Abgebrochen - nichts gespeichert")
+                if ft:
+                    self.engine.load()                           # altes Modell zurueck
                 return
-            pred = model.predict(Xv, verbose=0).argmax(1)
-            exact = float((pred == Yv).mean())
-            d = np.abs(((pred - Yv + NB // 2) % NB) - NB // 2)
-            near = float((d <= 1).mean())
-            safe = 0
-            for x, p in zip(Xv, pred):
-                safe += is_free(free_mask(x[..., 0]), angle_of(int(p))) or angle_of(int(p)) == 180.0
-            safe = safe / len(Xv)
-            res = {"exact": exact, "within1": near, "free": safe, "val_n": int(len(Xv))}
+            res = evaluate(model, Xv, Yv)
+            msg = "Fertig. " + fmt(res)
+            if ft:
+                after_own = float((model.predict(ox, verbose=0).argmax(1) == oy).mean())
+                msg = (f"Nachtrainiert. Eigene Beispiele: {before_own:.0%} -> {after_own:.0%} richtig. "
+                       f"Zufallsszenen vorher: {fmt(before)}; nachher: {fmt(res)}. Altes Modell: {os.path.basename(backup)}")
             model.save(MODEL_PATH)
             with open(META_PATH, "w") as fh:
                 json.dump(res, fh)
             self.engine.model, self.engine.meta = model, res
-            self._set(running=False, phase="Fertig", result=res,
-                      message=f"Fertig. Genau: {exact:.1%} | maximal 1 Stufe daneben: {near:.1%} | Richtung frei: {safe:.1%}")
+            self._set(running=False, phase="Fertig", result=res, message=msg)
         except Exception as e:                                   # noqa: BLE001
             self._set(running=False, phase="Fehler", message=f"Fehler: {e}")
 
@@ -291,81 +393,114 @@ body{margin:0;background:#0b0e12;color:#cfd8e3;font:14px system-ui,sans-serif}
 header{padding:10px 16px;border-bottom:1px solid #1f2a36;font-weight:600}
 main{display:flex;gap:18px;padding:16px;flex-wrap:wrap}
 canvas{background:#05080b;border:1px solid #1f2a36;cursor:crosshair;touch-action:none}
-.p{min-width:300px;max-width:420px}
+.p{min-width:320px;max-width:460px}
 button{background:#17212c;color:#cfd8e3;border:1px solid #2b3a4a;padding:6px 12px;border-radius:6px;cursor:pointer;margin:0 6px 6px 0}
-button:hover{background:#1f2e3d}
-.k{color:#7ee787}.b{color:#58a6ff}.g{color:#8b949e}.o{color:#ffa657}
+button:hover{background:#1f2e3d}button.on{background:#264b73;border-color:#58a6ff}
+.k{color:#7ee787}.b{color:#58a6ff}.g{color:#8b949e}.o{color:#ffa657}.y{color:#e3b341}
 input[type=range]{width:300px}
-#bars{display:flex;gap:2px;align-items:flex-end;height:70px;margin-top:6px}
+#bars{display:flex;gap:1px;align-items:flex-end;height:70px;margin-top:6px;width:512px}
 #bars div{flex:1;background:#264b73;min-height:1px}
 #bars div.top{background:#58a6ff}
-#lbl{display:flex;gap:2px;font-size:9px;color:#6b7785}#lbl span{flex:1;text-align:center}
+#lbl{display:flex;gap:1px;font-size:9px;color:#6b7785;width:512px}#lbl span{flex:1;text-align:center;overflow:visible;white-space:nowrap}
 #st{white-space:pre-wrap;color:#8b949e;margin-top:6px}
 </style>
-<header>Lidar-Lenkung &ndash; Ausschnitt 1,5 m um das Auto, oben = vorn</header>
+<header>Lidar-Lenkung &ndash; Ausschnitt 1,5 m um den Lidar, oben = vorn</header>
 <main>
  <div>
   <canvas id="cv" width="512" height="512"></canvas>
   <div id="bars"></div><div id="lbl"></div>
  </div>
  <div class="p">
-  <p><span class="k">gruen</span> Hindernis (malen, Shift/Rechtsklick = radieren) &middot;
-     <span class="o">orange</span> Zielrichtung &middot; <span class="b">blau</span> Netz &middot; <span class="g">grau</span> Lehrer</p>
+  <p><span class="k">gruen</span> Hindernis &middot; <span class="o">orange</span> Zielrichtung &middot;
+     <span class="b">blau</span> Netz &middot; <span class="g">grau</span> Lehrer &middot; <span class="y">gelb</span> deine Wahl</p>
+  <button id="mP" class="on">Malen</button><button id="mD">Richtung zeigen</button>
   <button id="clr">Leeren</button><button id="rnd">Zufallsszene</button>
+  <div class="g" style="font-size:12px;margin-bottom:6px">Malen: Shift/Rechtsklick radiert. Richtung zeigen: ins Bild klicken (Auto-Mitte = Lidar).</div>
   <p>Zielrichtung: <b id="gv">0</b>&deg;<br><input id="goal" type="range" min="-180" max="180" value="0"></p>
   <p id="res" style="font-size:16px"></p>
+  <p>Richtig ist: <button id="cT">Lehrer</button><button id="cB">zur&uuml;ck</button><button id="cS">Stopp</button> <span id="ch" class="y"></span></p>
+  <button id="save">Als Beispiel speichern</button><button id="undo">R&uuml;ckg&auml;ngig</button> <span id="own" class="g"></span>
   <hr style="border-color:#1f2a36">
   <p>Szenen <input id="n" type="number" value="5000" style="width:70px"> Epochen <input id="ep" type="number" value="8" style="width:50px">
-  <button id="train">Trainieren</button><button id="stop">Stopp</button></p>
+  <button id="train">Trainieren</button><button id="ft">Mit eigenen nachtrainieren</button><button id="stop">Stopp</button></p>
   <div id="st"></div><canvas id="hc" width="300" height="110" style="cursor:default"></canvas>
  </div>
 </main>
 <script>
-var S=64,SC=8,NB=__NB__,img=new Uint8Array(S*S),goal=0,pred=null,tmr=null;
+var S=64,SC=8,NF=__NF__,NB=NF+2,BACK=NF,STOP=NF+1,PX=512/1.5;
+var img=new Uint8Array(S*S),goal=0,pred=null,tmr=null,mode='P',chosen=null;
 var cv=document.getElementById('cv'),c=cv.getContext('2d');
-function ang(k){return (k<=NB/2?k:k-NB)*(360/NB)}
+function fa(k){return -90+5*k}
 function draw(){
   c.fillStyle='#05080b';c.fillRect(0,0,512,512);
-  c.strokeStyle='#14202b';c.lineWidth=1;c.beginPath();c.arc(256,256,256-1,0,7);c.stroke();
-  c.beginPath();c.arc(256,256,256*0.45/0.75,0,7);c.stroke();
+  c.strokeStyle='#14202b';c.lineWidth=1;c.beginPath();c.arc(256,256,255,0,7);c.stroke();
+  c.beginPath();c.arc(256,256,0.45*PX,0,7);c.stroke();
   c.fillStyle='#3fb950';
   for(var y=0;y<S;y++)for(var x=0;x<S;x++)if(img[y*S+x])c.fillRect(x*SC,y*SC,SC,SC);
+  // Auto: Lidar in der Mitte, vorn 15, hinten 45, seitlich 15 cm
+  c.fillStyle='rgba(230,237,243,0.22)';c.fillRect(256-0.15*PX,256-0.15*PX,0.30*PX,0.60*PX);
+  c.strokeStyle='#e6edf3';c.lineWidth=1.5;c.strokeRect(256-0.15*PX,256-0.15*PX,0.30*PX,0.60*PX);
+  c.fillStyle='#f85149';c.fillRect(256-0.15*PX,256-0.15*PX,0.30*PX,5);
   function arrow(a,col,len,w,dash){var r=a*Math.PI/180,x=256+Math.sin(r)*len,y=256-Math.cos(r)*len;
     c.strokeStyle=col;c.lineWidth=w;c.setLineDash(dash||[]);c.beginPath();c.moveTo(256,256);c.lineTo(x,y);c.stroke();c.setLineDash([]);
     c.beginPath();c.arc(x,y,4,0,7);c.fillStyle=col;c.fill();}
+  function act(a){if(!a)return;if(a.kind=='vor')return a.angle;if(a.kind=='zurueck')return 180;return null}
   arrow(goal,'#ffa657',250,1,[4,4]);
-  if(pred){arrow(pred.teacher,'#8b949e',150,3);arrow(pred.angle,'#58a6ff',190,4);}
-  c.fillStyle='#e6edf3';c.fillRect(256-8,256-14,16,28);c.fillStyle='#f85149';c.fillRect(256-8,256-14,16,5);
+  if(pred){var t=act({kind:pred.teacher_kind,angle:pred.teacher});if(t!==null)arrow(t,'#8b949e',150,3);
+    var n=act({kind:pred.kind,angle:pred.angle});if(n!==null)arrow(n,'#58a6ff',190,4);}
+  if(chosen){var q=act(chosen);if(q!==null)arrow(q,'#e3b341',120,3,[2,3]);}
+  c.fillStyle='#fff';c.beginPath();c.arc(256,256,4,0,7);c.fill();
 }
 function bars(){
   var b=document.getElementById('bars'),l=document.getElementById('lbl');
-  if(!b.children.length){var order=[];for(var k=0;k<NB;k++)order.push(k);
-    order.sort(function(a,b){return ang(a)-ang(b)});window.order=order;
-    order.forEach(function(k){b.appendChild(document.createElement('div'));var s=document.createElement('span');s.textContent=Math.round(ang(k));l.appendChild(s);});}
+  if(!b.children.length){for(var k=0;k<NB;k++){b.appendChild(document.createElement('div'));var s=document.createElement('span');
+    s.textContent=k<NF?((k%6==0)?fa(k):''):(k==BACK?'zur':'stop');l.appendChild(s);}}
   var mx=pred?Math.max.apply(null,pred.probs):0;
-  window.order.forEach(function(k,i){var d=b.children[i];d.style.height=(pred?pred.probs[k]*70:0)+'px';d.className=(pred&&pred.probs[k]==mx)?'top':'';});
+  for(var k=0;k<NB;k++){var d=b.children[k];d.style.height=(pred?pred.probs[k]*70:0)+'px';d.className=(pred&&pred.probs[k]==mx)?'top':'';}
 }
 function post(u,o,cb){var x=new XMLHttpRequest();x.open('POST',u);x.setRequestHeader('Content-Type','application/json');
   x.onload=function(){try{cb(JSON.parse(x.responseText))}catch(e){}};x.send(JSON.stringify(o));}
+function name(kind,a){return kind=='vor'?(a+'&deg;'):(kind=='zurueck'?'zur&uuml;ck':'STOPP')}
 function ask(){
   post('/predict',{img:Array.prototype.slice.call(img),goal:goal},function(r){
     pred=r.error?null:r;draw();bars();
-    document.getElementById('res').innerHTML=r.error?r.error:
-      'Netz: <b class="b">'+r.angle+'&deg;</b> &middot; Lehrer: <b>'+r.teacher+'&deg;</b> &middot; Richtung '+(r.free?'<span class="k">frei</span>':'<b style="color:#f85149">BLOCKIERT</b>');});
+    var tt=name(r.teacher_kind,r.teacher);
+    document.getElementById('res').innerHTML=r.error?(r.error+'<br>Lehrer: <b>'+tt+'</b>'):
+      'Netz: <b class="b">'+name(r.kind,r.angle)+'</b> &middot; Lehrer: <b>'+tt+'</b> &middot; Richtung '+(r.free?'<span class="k">frei</span>':'<b style="color:#f85149">BLOCKIERT</b>');
+    document.getElementById('own').textContent='Eigene Beispiele: '+r.own;
+    if(r.error){pred={probs:new Array(NB).fill(0),teacher:r.teacher,teacher_kind:r.teacher_kind,kind:'stopp',angle:null};draw();}});
 }
 function later(){clearTimeout(tmr);tmr=setTimeout(ask,70)}
+function setChosen(ch){chosen=ch;document.getElementById('ch').textContent=ch?('gew\u00e4hlt: '+(ch.kind=='vor'?ch.angle+'\u00b0':ch.kind)):'';draw();}
 var down=false,erase=false;
-function paint(e){var r=cv.getBoundingClientRect(),x=Math.floor((e.clientX-r.left)/r.width*S),y=Math.floor((e.clientY-r.top)/r.height*S);
+function pos(e){var r=cv.getBoundingClientRect();return [(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height]}
+function paint(e){var p=pos(e),x=Math.floor(p[0]*S),y=Math.floor(p[1]*S);
   for(var dy=-1;dy<=1;dy++)for(var dx=-1;dx<=1;dx++){var xx=x+dx,yy=y+dy;if(xx>=0&&xx<S&&yy>=0&&yy<S)img[yy*S+xx]=erase?0:1;}
   draw();later();}
-cv.addEventListener('pointerdown',function(e){down=true;erase=e.shiftKey||e.button==2;cv.setPointerCapture(e.pointerId);paint(e)});
+cv.addEventListener('pointerdown',function(e){
+  if(mode=='D'){var p=pos(e),dx=p[0]*512-256,dy=p[1]*512-256,a=Math.atan2(dx,-dy)*180/Math.PI;
+    a=Math.max(-90,Math.min(90,Math.round(a/5)*5));setChosen({kind:'vor',angle:a});return;}
+  down=true;erase=e.shiftKey||e.button==2;cv.setPointerCapture(e.pointerId);paint(e)});
 cv.addEventListener('pointermove',function(e){if(down)paint(e)});
 cv.addEventListener('pointerup',function(){down=false});
 cv.addEventListener('contextmenu',function(e){e.preventDefault()});
+function setMode(m){mode=m;document.getElementById('mP').className=m=='P'?'on':'';document.getElementById('mD').className=m=='D'?'on':'';}
+document.getElementById('mP').onclick=function(){setMode('P')};document.getElementById('mD').onclick=function(){setMode('D')};
 document.getElementById('goal').oninput=function(){goal=+this.value;document.getElementById('gv').textContent=goal;draw();later()};
-document.getElementById('clr').onclick=function(){img.fill(0);draw();ask()};
-document.getElementById('rnd').onclick=function(){post('/scene',{},function(r){img=Uint8Array.from(r.img);draw();ask()})};
-document.getElementById('train').onclick=function(){post('/train',{scenes:+document.getElementById('n').value,epochs:+document.getElementById('ep').value},function(){poll()})};
+document.getElementById('clr').onclick=function(){img.fill(0);setChosen(null);ask()};
+document.getElementById('rnd').onclick=function(){post('/scene',{},function(r){img=Uint8Array.from(r.img);setChosen(null);ask()})};
+document.getElementById('cT').onclick=function(){setChosen(null)};
+document.getElementById('cB').onclick=function(){setChosen({kind:'zurueck'})};
+document.getElementById('cS').onclick=function(){setChosen({kind:'stopp'})};
+document.getElementById('save').onclick=function(){
+  var ch=chosen||{kind:pred.teacher_kind,angle:pred.teacher};
+  post('/own',{img:Array.prototype.slice.call(img),goal:goal,kind:ch.kind,angle:ch.angle},function(r){
+    document.getElementById('own').textContent='Eigene Beispiele: '+r.own+(r.error?' ('+r.error+')':'');});};
+document.getElementById('undo').onclick=function(){post('/own_undo',{},function(r){document.getElementById('own').textContent='Eigene Beispiele: '+r.own})};
+function train(mode){post('/train',{scenes:+document.getElementById('n').value,epochs:+document.getElementById('ep').value,mode:mode},function(r){
+  if(r.started)poll();else document.getElementById('st').textContent=r.message||'nicht gestartet'})}
+document.getElementById('train').onclick=function(){train('scratch')};
+document.getElementById('ft').onclick=function(){train('finetune')};
 document.getElementById('stop').onclick=function(){post('/stop',{},function(){})};
 var hc=document.getElementById('hc').getContext('2d');
 function hist(h){hc.fillStyle='#05080b';hc.fillRect(0,0,300,110);if(!h.length)return;
@@ -379,7 +514,7 @@ draw();bars();ask();poll();
 
 
 # ----------------------------------------------------------------- Server
-def make_handler(engine, trainer):
+def make_handler(engine, trainer, own):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -394,24 +529,29 @@ def make_handler(engine, trainer):
 
         def do_GET(self):
             if self.path == "/":
-                self._send(PAGE.replace("__NB__", str(NB)), ctype="text/html")
+                self._send(PAGE.replace("__NF__", str(NF)), ctype="text/html")
             elif self.path == "/status":
                 s = trainer.snapshot()
                 s["model"] = engine.model is not None
                 s["meta"] = engine.meta
+                s["own"] = own.count()
                 self._send(s)
             else:
                 self._send({"error": "nicht gefunden"}, 404)
 
         def _predict(self, img, goal):
+            free = free_sets(img)
+            tk = teacher_class(free, goal)
+            tkind, tang = action_of(tk)
+            out = {"teacher": tang, "teacher_kind": tkind, "own": own.count()}
             if engine.model is None:
-                return {"error": "Noch kein Modell - rechts auf Trainieren klicken", "teacher": teacher(img, goal)}
-            free = free_mask(img)
+                out["error"] = "Noch kein Modell - rechts auf Trainieren klicken"
+                return out
             p = engine.probs(img, goal)
             k = int(np.argmax(p))
-            a = angle_of(k)
-            return {"probs": [float(v) for v in p], "angle": round(a, 1), "teacher": teacher(img, goal, free),
-                    "free": a == 180.0 or is_free(free, a)}
+            kind, ang = action_of(k)
+            out.update({"probs": [float(v) for v in p], "kind": kind, "angle": ang, "free": class_free(free, k)})
+            return out
 
         def do_POST(self):
             try:
@@ -429,9 +569,26 @@ def make_handler(engine, trainer):
                 elif self.path == "/scene":
                     img = render(random_scene(np.random.default_rng()))
                     self._send({"img": img.flatten().tolist()})
+                elif self.path == "/own":
+                    img = np.array(d["img"], np.uint8).reshape(S, S)
+                    goal = float(d["goal"])
+                    kind = d.get("kind")
+                    if kind == "vor":
+                        k = int(round((max(-90.0, min(90.0, float(d["angle"]))) + 90) / 5))
+                    elif kind == "zurueck":
+                        k = BACK
+                    elif kind == "stopp":
+                        k = STOP
+                    else:
+                        raise ValueError("unbekannte Richtung")
+                    self._send({"own": own.add(img, goal, k)})
+                elif self.path == "/own_undo":
+                    self._send({"own": own.undo()})
                 elif self.path == "/train":
-                    ok = trainer.start(max(500, min(int(d.get("scenes", 5000)), 40000)), max(1, min(int(d.get("epochs", 8)), 60)))
-                    self._send({"started": ok})
+                    ok, msg = trainer.start(max(500, min(int(d.get("scenes", 5000)), 40000)),
+                                            max(1, min(int(d.get("epochs", 8)), 60)),
+                                            "finetune" if d.get("mode") == "finetune" else "scratch")
+                    self._send({"started": ok, "message": msg})
                 elif self.path == "/stop":
                     trainer.stop_flag = True
                     self._send({"ok": True})
@@ -447,9 +604,9 @@ def main():
     ap.add_argument("--port", type=int, default=8778)
     ap.add_argument("--no-browser", action="store_true")
     a = ap.parse_args()
-    engine = Engine()
-    trainer = Trainer(engine)
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(engine, trainer))
+    engine, own = Engine(), Own()
+    trainer = Trainer(engine, own)
+    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(engine, trainer, own))
     url = f"http://127.0.0.1:{a.port}/"
     print("Lidar-Lenkung:", url, "(Strg+C beendet)")
     if not a.no_browser:
