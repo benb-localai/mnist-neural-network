@@ -45,16 +45,28 @@ python3 draw_predict.py draw --mlp
 - **Enter** oder **"Vorhersage"** = Zahl erraten
 - **"Löschen"** = Canvas leeren
 
-### Zeichnen im Browser (ohne Tkinter)
+### Zeichnen und Training im Browser (ohne Tkinter)
 
-Falls das Tkinter-Fenster leer bleibt (z. B. auf neueren macOS-Versionen), gibt es `draw_web.py`:
-Python startet einen lokalen Server, gezeichnet wird in einer Webseite. Die Zeichnung wird wie bei
-MNIST ausgeschnitten, auf 20x20 skaliert und über den Schwerpunkt zentriert.
+`draw_web.py` startet einen lokalen Server; Zeichnen und Training laufen in einer Webseite
+(funktioniert auch, wenn das Tkinter-Fenster leer bleibt).
 
 ```bash
-python3 draw_web.py          # CNN
-python3 draw_web.py --mlp    # MLP
+python3 draw_web.py          # CNN: Tabs "Zeichnen" und "Training"
+python3 draw_web.py --mlp    # MLP: nur Zeichnen
 ```
+
+- **Zeichnen:** Eine oder mehrere Ziffern frei nebeneinander zeichnen (mit etwas Abstand). Jede wird einzeln
+  wie bei MNIST ausgeschnitten, auf 20x20 skaliert und über den Schwerpunkt zentriert; die Vorhersage kommt live.
+  Die Seite kennt die einzelnen Striche: Wer zwischen zwei Zeichen absetzt, darf sie berühren. Striche, die sich waagerecht stark überdecken und nah beieinander liegen (i-Punkt, T-Balken, Kreuz), gehören zu einem Zeichen. Ein in einem Zug geschriebenes Wort (Schreibschrift) wird nur grob geteilt. Die Kopfzeile zeigt, welche Modelldatei (mit Datum) geladen ist.
+- **Training:** Lernkurven live (Loss und Genauigkeit, Training vs. Test), danach Verwechslungsmatrix
+  und Beispiele für falsch erkannte Bilder. Ein vorhandenes Modell wird vor dem Überschreiben als
+  `*_alt_<datum>.keras` gesichert; bei "Stopp" wird nichts gespeichert.
+- **Eigene Beispiele:** Falsch erkannt? Kachel wählen, richtiges Zeichen einstellen, "Als Beispiel speichern" (landet in `own_samples/`).
+  Im Tab Training passt "Mit eigenen Beispielen nachtrainieren" das Modell an deine Schrift an und zeigt Vorher/Nachher
+  (auf zurückgehaltenen eigenen Beispielen, sobald es mindestens 30 gibt, und auf dem Originaltest).
+- **EMNIST balanced** (Ziffern + Buchstaben, 47 Klassen): Datensatz oben wählen und trainieren. Beim ersten Mal lädt das Programm
+  ca. 536 MB von NIST nach `emnist_data/`. Klappt der Download nicht, die Datei `gzip.zip` von Hand dorthin legen.
+- **Neue Datensätze:** einen Eintrag in `DATASETS` (oben in `draw_web.py`) ergänzen: Titel, Klassennamen, Loader, Modelldatei.
 
 ## 🎨 Training visualisieren
 

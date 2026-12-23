@@ -4,3 +4,6 @@ __pycache__/
 *.pyc
 mnist_data/
 .DS_Store
+emnist_data/
+own_samples/
+*.meta.json

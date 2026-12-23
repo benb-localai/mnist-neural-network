@@ -30,7 +30,7 @@ def load_data():
     return (x_train, y_train), (x_test, y_test)
 
 
-def build_model():
+def build_model(num_classes: int = 10):
     """Baut das CNN (ohne Input-Layer, damit load_model nicht meckert)."""
     from tensorflow.keras import layers, models
     model = models.Sequential()
@@ -39,9 +39,9 @@ def build_model():
     model.add(layers.Conv2D(64, kernel_size=3, activation="relu"))
     model.add(layers.MaxPooling2D(pool_size=1))
     model.add(layers.Flatten())
-    model.add(layers.Dense(64, activation="relu"))
+    model.add(layers.Dense(128 if num_classes > 10 else 64, activation="relu"))
     model.add(layers.Dropout(0.2))
-    model.add(layers.Dense(10, activation="softmax"))
+    model.add(layers.Dense(num_classes, activation="softmax"))
     model.compile(
         optimizer="adam",
         loss="sparse_categorical_crossentropy",
