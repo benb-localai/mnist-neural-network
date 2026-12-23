@@ -514,7 +514,9 @@ input[type=range]{width:300px}
   <p id="res" style="font-size:16px"></p>
   <p>Richtig ist: <button id="cT" class="on">Lehrer</button><button id="cN">Netz</button>
      Eigene Eingabe: <button id="mD">Richtung zeigen</button><button id="cB">zur&uuml;ck</button><button id="cS">Stopp</button> <span id="ch" class="y"></span></p>
-  <button id="save">Als Beispiel speichern</button><button id="undo">R&uuml;ckg&auml;ngig</button> <span id="own" class="g"></span>
+  <button id="save">Als Beispiel speichern</button><button id="undo">R&uuml;ckg&auml;ngig</button>
+  <div class="g" style="font-size:12px;margin-top:2px">Die Auswahl oben z&auml;hlt erst nach &bdquo;Speichern&ldquo;.</div>
+  <div id="own" class="g" style="margin-top:4px"></div>
   <hr style="border-color:#1f2a36">
   <p>Szenen <input id="n" type="number" value="5000" style="width:70px"> Epochen <input id="ep" type="number" value="8" style="width:50px">
   <button id="train">Trainieren</button><button id="stop">Stopp</button><br>
@@ -563,14 +565,21 @@ function ask(){
     var tt=name(r.teacher_kind,r.teacher);
     document.getElementById('res').innerHTML=r.error?(r.error+'<br>Lehrer: <b>'+tt+'</b>'):
       'Netz: <b class="b">'+name(r.kind,r.angle)+'</b> &middot; Lehrer: <b>'+tt+'</b> &middot; Richtung '+(r.free?'<span class="k">frei</span>':'<b style="color:#f85149">BLOCKIERT</b>');
-    document.getElementById('own').textContent='Eigene Beispiele: '+r.own;
+    document.getElementById('own').textContent='Eigene Beispiele: '+r.own;saveText();
     if(r.error){pred={probs:new Array(NB).fill(0),teacher:r.teacher,teacher_kind:r.teacher_kind,kind:'stopp',angle:null,noModel:true};draw();}});
 }
 function later(){clearTimeout(tmr);tmr=setTimeout(ask,70)}
-function setChosen(ch,src){chosen=ch;
+function saveText(){
+  var b=document.getElementById('save');
+  if(chosen){b.innerHTML='Speichern: <b>'+(chosen.kind=='vor'?chosen.angle+'&deg;':(chosen.kind=='zurueck'?'zur&uuml;ck':'Stopp'))+(chosen.src=='N'?' (Netz)':' (deine Wahl)')+'</b>';}
+  else if(pred&&pred.teacher_kind){b.innerHTML='Speichern: <b>'+name(pred.teacher_kind,pred.teacher)+' (Lehrer)</b>';}
+  else b.textContent='Als Beispiel speichern';
+  b.className=chosen?'on':'';
+}
+function setChosen(ch,src){chosen=ch;if(ch)ch.src=src;
   document.getElementById('ch').textContent=ch?((src=='N'?'Netz: ':'gew\u00e4hlt: ')+(ch.kind=='vor'?ch.angle+'\u00b0':ch.kind)):'';
   document.getElementById('cT').className=ch?'':'on';document.getElementById('cN').className=src=='N'?'on':'';
-  document.getElementById('mD').className=mode=='D'?'on':'';draw();}
+  document.getElementById('mD').className=mode=='D'?'on':'';saveText();draw();}
 var down=false,erase=false;
 function pos(e){var r=cv.getBoundingClientRect();return [(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height]}
 function paint(e){var p=pos(e),x=Math.floor(p[0]*S),y=Math.floor(p[1]*S);
@@ -585,7 +594,7 @@ cv.addEventListener('pointerup',function(){down=false});
 cv.addEventListener('contextmenu',function(e){e.preventDefault()});
 function setMode(m){mode=m;document.getElementById('mD').className=m=='D'?'on':'';cv.style.cursor=m=='D'?'pointer':'crosshair'}
 document.getElementById('mD').onclick=function(){setMode(mode=='D'?'P':'D')};
-document.getElementById('goal').oninput=function(){goal=+this.value;document.getElementById('gv').textContent=goal;draw();later()};
+document.getElementById('goal').oninput=function(){goal=+this.value;document.getElementById('gv').textContent=goal;if(chosen)setChosen(null);draw();later()};
 document.getElementById('clr').onclick=function(){img.fill(0);setChosen(null);ask()};
 document.getElementById('rnd').onclick=function(){post('/scene',{},function(r){img=Uint8Array.from(r.img);setChosen(null);ask()})};
 document.getElementById('cT').onclick=function(){setMode('P');setChosen(null)};
@@ -594,9 +603,12 @@ document.getElementById('cB').onclick=function(){setMode('P');setChosen({kind:'z
 document.getElementById('cS').onclick=function(){setMode('P');setChosen({kind:'stopp'},'E')};
 document.getElementById('save').onclick=function(){
   var ch=chosen||{kind:pred.teacher_kind,angle:pred.teacher};
+  var what=ch.kind=='vor'?ch.angle+'\u00b0':(ch.kind=='zurueck'?'zur\u00fcck':'Stopp');
   post('/own',{img:Array.prototype.slice.call(img),goal:goal,kind:ch.kind,angle:ch.angle},function(r){
-    document.getElementById('own').textContent='Eigene Beispiele: '+r.own+(r.error?' ('+r.error+')':'');});};
-document.getElementById('undo').onclick=function(){post('/own_undo',{},function(r){document.getElementById('own').textContent='Eigene Beispiele: '+r.own})};
+    if(r.error){document.getElementById('own').textContent='NICHT gespeichert: '+r.error;return;}
+    document.getElementById('own').innerHTML='<span class="k">\u2713 gespeichert ('+what+', mit Spiegelbild)</span> &middot; Eigene Beispiele: '+r.own;
+    setChosen(null);});};
+document.getElementById('undo').onclick=function(){post('/own_undo',{},function(r){document.getElementById('own').textContent='letztes Beispiel entfernt \u00b7 Eigene Beispiele: '+r.own})};
 document.getElementById('train').onclick=function(){post('/train',{scenes:+document.getElementById('n').value,epochs:+document.getElementById('ep').value,cont:document.getElementById('cont').checked},function(r){
   if(r.started)poll();else document.getElementById('st').textContent=r.message||'nicht gestartet'})};
 document.getElementById('stop').onclick=function(){post('/stop',{},function(){})};
