@@ -40,7 +40,10 @@ M = 2 * R / S               # Meter pro Pixel
 
 # Auto relativ zum Lidar (Meter)
 BODY_F, BODY_B, BODY_H = 0.15, 0.45, 0.15
-MARGIN_F, MARGIN_B, HALF_W = 0.30, 0.20, 0.20     # Sicherheitsraum (vorwaerts / rueckwaerts / seitlich)
+MARGIN_B = 0.20                                    # Sicherheitsraum nach hinten
+DEFAULTS = {"margin_f": 0.30, "half_w": 0.20, "w_clear": 0.0}   # Lehrer: Raum vorn, halbe Korridorbreite, Abstandswunsch (Grad)
+PARAMS = dict(DEFAULTS)
+TEACHER_PATH = os.path.join(HERE, "lidar_teacher.json")
 
 FWD = np.arange(-90, 91, 5)                        # Lenkrichtungen vorwaerts
 NF = len(FWD)                                      # 37
@@ -166,36 +169,100 @@ def points(img):
     return (S / 2 - ys) * M, (xs - S / 2) * M
 
 
-def blocked(f, r, a):
-    ar = np.deg2rad(a)
-    c, sn = np.cos(ar), np.sin(ar)
-    d, l = f * c + r * sn, -f * sn + r * c
-    margin = MARGIN_F if abs(a) <= 90 else MARGIN_B
-    hit = (d > 0) & (d < body_ext(a) + margin) & (np.abs(l) < HALF_W) & ~in_body(f, r, 0.02)
-    return bool(hit.any())
+ALL = np.concatenate([FWD, [180]]).astype(float)           # 37 vorwaerts + zurueck
+EXT = np.array([body_ext(a) for a in ALL])
+FWDMASK = np.abs(ALL) <= 90
+_C, _S = np.cos(np.deg2rad(ALL))[:, None], np.sin(np.deg2rad(ALL))[:, None]
 
 
-def free_sets(img):
-    """(frei vorwaerts [37], frei rueckwaerts) fuer das Bild."""
+def _blocked(f, r, margin_f, half_w):
+    margin = np.where(FWDMASK, margin_f, MARGIN_B)
+    d = f[None] * _C + r[None] * _S
+    l = -f[None] * _S + r[None] * _C
+    hit = (d > 0) & (d < (EXT + margin)[:, None]) & (np.abs(l) < half_w) & ~in_body(f, r, 0.02)[None]
+    return hit.any(1)
+
+
+def free_sets(img, p=None):
+    """(frei vorwaerts [37], frei rueckwaerts, Abstandswunsch-Sperre vorwaerts [37])."""
+    p = p or PARAMS
     f, r = points(img)
-    ff = np.array([not blocked(f, r, a) for a in FWD])
-    return ff, not blocked(f, r, 180.0)
+    nb = _blocked(f, r, p["margin_f"], p["half_w"])
+    wide = _blocked(f, r, p["margin_f"] + 0.15, p["half_w"] + 0.10)
+    return ~nb[:NF], bool(~nb[NF]), wide[:NF]
 
 
-def teacher_class(free, goal):
-    ff, fb = free
+def teacher_class(free, goal, p=None):
+    p = p or PARAMS
+    ff, fb, soft = free
     if ff.any():
-        diff = np.abs(wrap(FWD - goal)).astype(float)
-        diff[~ff] = np.inf
-        return int(np.argmin(diff))
+        cost = np.abs(wrap(FWD - goal)).astype(float) + p["w_clear"] * soft
+        cost[~ff] = np.inf
+        return int(np.argmin(cost))
     return BACK if fb else STOP
 
 
 def class_free(free, k):
-    ff, fb = free
     if k < NF:
-        return bool(ff[k])
-    return bool(fb) if k == BACK else True
+        return bool(free[0][k])
+    return bool(free[1]) if k == BACK else True
+
+
+def goal_from(x):
+    """Zielrichtung (Grad) aus dem Zielstrahl-Kanal eines gespeicherten Bildes."""
+    ys, xs = np.nonzero(x[..., 1])
+    if len(xs) == 0:
+        return 0.0
+    k = int(np.argmax((xs - S / 2) ** 2 + (S / 2 - ys) ** 2))
+    return float(np.degrees(np.arctan2(xs[k] - S / 2, S / 2 - ys[k])))
+
+
+def agreement(X, Y, p, cache=None):
+    ok = 0
+    for i, x in enumerate(X):
+        free = free_sets(x[..., 0], p)
+        ok += teacher_class(free, goal_from(x), p) == Y[i]
+    return ok / max(1, len(X))
+
+
+def fit_teacher(X, Y):
+    """Sucht die Lehrer-Zahlen, mit denen er am haeufigsten mit deinen Beispielen uebereinstimmt."""
+    goals = [goal_from(x) for x in X]
+    pts = [points(x[..., 0]) for x in X]
+    best = None
+    for mf in (0.20, 0.30, 0.40):
+        for hw in (0.17, 0.20, 0.25):
+            fr = []
+            for f, r in pts:
+                nb = _blocked(f, r, mf, hw)
+                wide = _blocked(f, r, mf + 0.15, hw + 0.10)
+                fr.append((~nb[:NF], bool(~nb[NF]), wide[:NF]))
+            for w in (0.0, 15.0, 30.0, 60.0):
+                p = {"margin_f": mf, "half_w": hw, "w_clear": w}
+                ok = sum(teacher_class(fr[i], goals[i], p) == Y[i] for i in range(len(X))) / len(X)
+                dist = abs(mf - DEFAULTS["margin_f"]) / 0.1 + abs(hw - DEFAULTS["half_w"]) / 0.03 + w / 30
+                key = (-round(ok, 6), dist)
+                if best is None or key < best[0]:
+                    best = (key, p, ok)
+    return best[1], best[2]
+
+
+def load_params():
+    try:
+        with open(TEACHER_PATH) as fh:
+            PARAMS.update({k: float(v) for k, v in json.load(fh).items() if k in DEFAULTS})
+    except Exception:
+        pass
+
+
+def save_params():
+    with open(TEACHER_PATH, "w") as fh:
+        json.dump(PARAMS, fh)
+
+
+def describe_params(p=None):
+    p = p or PARAMS
+    return f"Raum vorn {p['margin_f']*100:.0f} cm, halbe Breite {p['half_w']*100:.0f} cm, Abstandswunsch {p['w_clear']:.0f}"
 
 
 def make_dataset(n_scenes, per_scene=3, seed=0, progress=None):
@@ -320,41 +387,69 @@ class Trainer:
         with self.lock:
             self.state.update(kw)
 
-    def start(self, scenes, epochs, mode):
+    def start(self, scenes, epochs, cont):
         if self.state["running"]:
             return False, "laeuft schon"
-        if mode == "finetune":
-            if self.engine.model is None:
-                return False, "Erst normal trainieren (noch kein Modell)"
-            if self.own.count() < 3:
-                return False, "Mindestens 3 eigene Beispiele speichern"
         self.stop_flag = False
-        self._set(running=True, phase="Daten", epoch=0, epochs=epochs, history=[], message="Szenen werden erzeugt ...", result=None)
-        threading.Thread(target=self._run, args=(scenes, epochs, mode), daemon=True).start()
+        self._set(running=True, phase="Daten", epoch=0, epochs=epochs, history=[], message="Lehrer wird abgeglichen ...", result=None)
+        threading.Thread(target=self._run, args=(scenes, epochs, cont), daemon=True).start()
         return True, ""
 
-    def _run(self, scenes, epochs, mode):
+    def _run(self, scenes, epochs, cont):
         try:
             from tensorflow import keras
-            ft = mode == "finetune"
-            X, Y, _ = make_dataset(scenes, 3, 1, lambda i, n: self._set(message=f"Szenen {i}/{n}"))
-            nval = int(len(X) * 0.1) // 3 * 3                    # Pruefung = ganze Szenen am Ende
+            notes = []
+            ox, oy = self.own.X.copy(), self.own.Y.copy()
+            pairs = len(oy) // 2
+
+            # 1. Lehrer an deine Beispiele anpassen
+            if pairs >= 10:
+                a0 = agreement(ox, oy, PARAMS)
+                new, a1 = fit_teacher(ox, oy)
+                PARAMS.update(new)
+                save_params()
+                notes.append(f"Lehrer stimmt mit dir ueberein: {a0:.0%} -> {a1:.0%} ({describe_params()})")
+            else:
+                notes.append(f"Lehrer unveraendert ({describe_params()}); ab 10 eigenen Beispielen wird er angepasst")
+            self._set(message=notes[-1] + "\nSzenen werden erzeugt ...")
+
+            # 2. frische Zufallsszenen mit dem eingestellten Lehrer
+            X, Y, _ = make_dataset(scenes, 3, int(time.time()) % 100000,
+                                   lambda i, n: self._set(message=notes[-1] + f"\nSzenen {i}/{n}"))
+            nval = int(len(X) * 0.1) // 3 * 3
             Xt, Yt, Xv, Yv = X[:-nval], Y[:-nval], X[-nval:], Y[-nval:]
-            if ft:
-                model = self.engine.model
-                ox, oy = self.own.X.copy(), self.own.Y.copy()
-                before_own = float((model.predict(ox, verbose=0).argmax(1) == oy).mean())
-                before = evaluate(model, Xv, Yv)
-                backup = MODEL_PATH.replace(".keras", time.strftime("_alt_%Y%m%d-%H%M%S.keras"))
-                model.save(backup)
-                Xt = np.concatenate([Xt] + [ox] * 20)
-                Yt = np.concatenate([Yt] + [oy] * 20)
-                perm = np.random.default_rng(0).permutation(len(Xt))
+
+            # 3. eigene Beispiele: ein Fuenftel (ganze Paare) zur Pruefung zurueckhalten
+            hold = np.zeros(len(oy), bool)
+            if pairs >= 10:
+                pick = np.random.default_rng(0).permutation(pairs)[:max(2, int(round(pairs * 0.2)))]
+                hold[2 * pick] = hold[2 * pick + 1] = True
+            otx, oty, ohx, ohy = ox[~hold], oy[~hold], ox[hold], oy[hold]
+            repeat = 0
+            if len(oty):
+                repeat = int(max(3, min(30, round(0.05 * len(Xt) / len(oty)))))
+                Xt = np.concatenate([Xt] + [otx] * repeat)
+                Yt = np.concatenate([Yt] + [oty] * repeat)
+                perm = np.random.default_rng(1).permutation(len(Xt))
                 Xt, Yt = Xt[perm], Yt[perm]
+
+            # 4. Modell: weitermachen oder neu
+            old = self.engine.model
+            before = before_h = None
+            if old is not None:
+                before = evaluate(old, Xv, Yv)
+                if len(ohy):
+                    before_h = float((old.predict(ohx, verbose=0).argmax(1) == ohy).mean())
+                backup = MODEL_PATH.replace(".keras", time.strftime("_alt_%Y%m%d-%H%M%S.keras"))
+                old.save(backup)
+            if cont and old is not None:
+                model = old
                 model.compile(optimizer=keras.optimizers.Adam(1e-4), loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+                how = "weiter mit bisherigem Stand"
             else:
                 model = build_model()
-            self._set(phase="Nachtrainieren" if ft else "Training", message=f"{len(Xt)} Trainings-, {len(Xv)} Pruefbilder")
+                how = "neu" if not cont else "neu (kein Modell vorhanden)"
+            self._set(phase="Training", message="\n".join(notes) + f"\n{how}: {len(Xt)} Trainings-, {len(Xv)} Pruefbilder, eigene x{repeat}")
             tr = self
 
             class CB(keras.callbacks.Callback):
@@ -367,16 +462,16 @@ class Trainer:
 
             model.fit(Xt, Yt, validation_data=(Xv, Yv), epochs=epochs, batch_size=64, verbose=0, callbacks=[CB()])
             if self.stop_flag:
-                self._set(running=False, phase="Abgebrochen", message="Abgebrochen - nichts gespeichert")
-                if ft:
-                    self.engine.load()                           # altes Modell zurueck
+                self.engine.load()                               # Datei unveraendert -> altes Modell zurueck
+                self._set(running=False, phase="Abgebrochen", message="Abgebrochen - Modell nicht veraendert")
                 return
             res = evaluate(model, Xv, Yv)
-            msg = "Fertig. " + fmt(res)
-            if ft:
-                after_own = float((model.predict(ox, verbose=0).argmax(1) == oy).mean())
-                msg = (f"Nachtrainiert. Eigene Beispiele: {before_own:.0%} -> {after_own:.0%} richtig. "
-                       f"Zufallsszenen vorher: {fmt(before)}; nachher: {fmt(res)}. Altes Modell: {os.path.basename(backup)}")
+            msg = "\n".join(notes) + f"\nFertig ({how}).\nZufallsszenen: {fmt(res)}"
+            if before:
+                msg += f"\nvorher: {fmt(before)}"
+            if len(ohy):
+                after_h = float((model.predict(ohx, verbose=0).argmax(1) == ohy).mean())
+                msg += f"\nEigene Pruefbeispiele ({len(ohy)}, nie gelernt): " + (f"{before_h:.0%} -> " if before_h is not None else "") + f"{after_h:.0%} richtig"
             model.save(MODEL_PATH)
             with open(META_PATH, "w") as fh:
                 json.dump(res, fh)
@@ -413,16 +508,17 @@ input[type=range]{width:300px}
  <div class="p">
   <p><span class="k">gruen</span> Hindernis &middot; <span class="o">orange</span> Zielrichtung &middot;
      <span class="b">blau</span> Netz &middot; <span class="g">grau</span> Lehrer &middot; <span class="y">gelb</span> deine Wahl</p>
-  <button id="mP" class="on">Malen</button><button id="mD">Richtung zeigen</button>
   <button id="clr">Leeren</button><button id="rnd">Zufallsszene</button>
-  <div class="g" style="font-size:12px;margin-bottom:6px">Malen: Shift/Rechtsklick radiert. Richtung zeigen: ins Bild klicken (Auto-Mitte = Lidar).</div>
+  <div class="g" style="font-size:12px;margin-bottom:6px">Malen im Bild (Shift/Rechtsklick radiert). Nach &bdquo;Richtung zeigen&ldquo; ins Bild klicken (Auto-Mitte = Lidar), danach wieder malen.</div>
   <p>Zielrichtung: <b id="gv">0</b>&deg;<br><input id="goal" type="range" min="-180" max="180" value="0"></p>
   <p id="res" style="font-size:16px"></p>
-  <p>Richtig ist: <button id="cT">Lehrer</button><button id="cB">zur&uuml;ck</button><button id="cS">Stopp</button> <span id="ch" class="y"></span></p>
+  <p>Richtig ist: <button id="cT" class="on">Lehrer</button><button id="cN">Netz</button>
+     Eigene Eingabe: <button id="mD">Richtung zeigen</button><button id="cB">zur&uuml;ck</button><button id="cS">Stopp</button> <span id="ch" class="y"></span></p>
   <button id="save">Als Beispiel speichern</button><button id="undo">R&uuml;ckg&auml;ngig</button> <span id="own" class="g"></span>
   <hr style="border-color:#1f2a36">
   <p>Szenen <input id="n" type="number" value="5000" style="width:70px"> Epochen <input id="ep" type="number" value="8" style="width:50px">
-  <button id="train">Trainieren</button><button id="ft">Mit eigenen nachtrainieren</button><button id="stop">Stopp</button></p>
+  <button id="train">Trainieren</button><button id="stop">Stopp</button><br>
+  <label><input type="checkbox" id="cont"> mit bisherigem Stand weitermachen (schneller)</label></p>
   <div id="st"></div><canvas id="hc" width="300" height="110" style="cursor:default"></canvas>
  </div>
 </main>
@@ -468,10 +564,13 @@ function ask(){
     document.getElementById('res').innerHTML=r.error?(r.error+'<br>Lehrer: <b>'+tt+'</b>'):
       'Netz: <b class="b">'+name(r.kind,r.angle)+'</b> &middot; Lehrer: <b>'+tt+'</b> &middot; Richtung '+(r.free?'<span class="k">frei</span>':'<b style="color:#f85149">BLOCKIERT</b>');
     document.getElementById('own').textContent='Eigene Beispiele: '+r.own;
-    if(r.error){pred={probs:new Array(NB).fill(0),teacher:r.teacher,teacher_kind:r.teacher_kind,kind:'stopp',angle:null};draw();}});
+    if(r.error){pred={probs:new Array(NB).fill(0),teacher:r.teacher,teacher_kind:r.teacher_kind,kind:'stopp',angle:null,noModel:true};draw();}});
 }
 function later(){clearTimeout(tmr);tmr=setTimeout(ask,70)}
-function setChosen(ch){chosen=ch;document.getElementById('ch').textContent=ch?('gew\u00e4hlt: '+(ch.kind=='vor'?ch.angle+'\u00b0':ch.kind)):'';draw();}
+function setChosen(ch,src){chosen=ch;
+  document.getElementById('ch').textContent=ch?((src=='N'?'Netz: ':'gew\u00e4hlt: ')+(ch.kind=='vor'?ch.angle+'\u00b0':ch.kind)):'';
+  document.getElementById('cT').className=ch?'':'on';document.getElementById('cN').className=src=='N'?'on':'';
+  document.getElementById('mD').className=mode=='D'?'on':'';draw();}
 var down=false,erase=false;
 function pos(e){var r=cv.getBoundingClientRect();return [(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height]}
 function paint(e){var p=pos(e),x=Math.floor(p[0]*S),y=Math.floor(p[1]*S);
@@ -479,35 +578,34 @@ function paint(e){var p=pos(e),x=Math.floor(p[0]*S),y=Math.floor(p[1]*S);
   draw();later();}
 cv.addEventListener('pointerdown',function(e){
   if(mode=='D'){var p=pos(e),dx=p[0]*512-256,dy=p[1]*512-256,a=Math.atan2(dx,-dy)*180/Math.PI;
-    a=Math.max(-90,Math.min(90,Math.round(a/5)*5));setChosen({kind:'vor',angle:a});return;}
+    a=Math.max(-90,Math.min(90,Math.round(a/5)*5));setMode('P');setChosen({kind:'vor',angle:a},'E');return;}
   down=true;erase=e.shiftKey||e.button==2;cv.setPointerCapture(e.pointerId);paint(e)});
 cv.addEventListener('pointermove',function(e){if(down)paint(e)});
 cv.addEventListener('pointerup',function(){down=false});
 cv.addEventListener('contextmenu',function(e){e.preventDefault()});
-function setMode(m){mode=m;document.getElementById('mP').className=m=='P'?'on':'';document.getElementById('mD').className=m=='D'?'on':'';}
-document.getElementById('mP').onclick=function(){setMode('P')};document.getElementById('mD').onclick=function(){setMode('D')};
+function setMode(m){mode=m;document.getElementById('mD').className=m=='D'?'on':'';cv.style.cursor=m=='D'?'pointer':'crosshair'}
+document.getElementById('mD').onclick=function(){setMode(mode=='D'?'P':'D')};
 document.getElementById('goal').oninput=function(){goal=+this.value;document.getElementById('gv').textContent=goal;draw();later()};
 document.getElementById('clr').onclick=function(){img.fill(0);setChosen(null);ask()};
 document.getElementById('rnd').onclick=function(){post('/scene',{},function(r){img=Uint8Array.from(r.img);setChosen(null);ask()})};
-document.getElementById('cT').onclick=function(){setChosen(null)};
-document.getElementById('cB').onclick=function(){setChosen({kind:'zurueck'})};
-document.getElementById('cS').onclick=function(){setChosen({kind:'stopp'})};
+document.getElementById('cT').onclick=function(){setMode('P');setChosen(null)};
+document.getElementById('cN').onclick=function(){if(pred&&pred.kind&&!pred.noModel){setMode('P');setChosen({kind:pred.kind,angle:pred.angle},'N')}};
+document.getElementById('cB').onclick=function(){setMode('P');setChosen({kind:'zurueck'},'E')};
+document.getElementById('cS').onclick=function(){setMode('P');setChosen({kind:'stopp'},'E')};
 document.getElementById('save').onclick=function(){
   var ch=chosen||{kind:pred.teacher_kind,angle:pred.teacher};
   post('/own',{img:Array.prototype.slice.call(img),goal:goal,kind:ch.kind,angle:ch.angle},function(r){
     document.getElementById('own').textContent='Eigene Beispiele: '+r.own+(r.error?' ('+r.error+')':'');});};
 document.getElementById('undo').onclick=function(){post('/own_undo',{},function(r){document.getElementById('own').textContent='Eigene Beispiele: '+r.own})};
-function train(mode){post('/train',{scenes:+document.getElementById('n').value,epochs:+document.getElementById('ep').value,mode:mode},function(r){
-  if(r.started)poll();else document.getElementById('st').textContent=r.message||'nicht gestartet'})}
-document.getElementById('train').onclick=function(){train('scratch')};
-document.getElementById('ft').onclick=function(){train('finetune')};
+document.getElementById('train').onclick=function(){post('/train',{scenes:+document.getElementById('n').value,epochs:+document.getElementById('ep').value,cont:document.getElementById('cont').checked},function(r){
+  if(r.started)poll();else document.getElementById('st').textContent=r.message||'nicht gestartet'})};
 document.getElementById('stop').onclick=function(){post('/stop',{},function(){})};
 var hc=document.getElementById('hc').getContext('2d');
 function hist(h){hc.fillStyle='#05080b';hc.fillRect(0,0,300,110);if(!h.length)return;
   function line(key,col,max){hc.strokeStyle=col;hc.beginPath();h.forEach(function(p,i){var x=i/Math.max(1,h.length-1)*290+5,y=105-Math.min(1,p[key]/max)*100;i?hc.lineTo(x,y):hc.moveTo(x,y)});hc.stroke();}
   line('loss','#f85149',Math.max.apply(null,h.map(function(p){return p.loss})));line('val_accuracy','#58a6ff',1);line('accuracy','#3fb950',1);}
 function poll(){var x=new XMLHttpRequest();x.open('GET','/status');x.onload=function(){var s=JSON.parse(x.responseText);
-  document.getElementById('st').textContent=s.phase+' '+(s.epochs?s.epoch+'/'+s.epochs:'')+'\n'+s.message;hist(s.history||[]);
+  document.getElementById('st').textContent=s.phase+' '+(s.epochs?s.epoch+'/'+s.epochs:'')+'\n'+s.message+(s.running?'':'\nLehrer: '+s.teacher);hist(s.history||[]);
   if(s.running)setTimeout(poll,800);else if(s.phase=='Fertig')ask();};x.send();}
 draw();bars();ask();poll();
 </script></html>"""
@@ -535,6 +633,7 @@ def make_handler(engine, trainer, own):
                 s["model"] = engine.model is not None
                 s["meta"] = engine.meta
                 s["own"] = own.count()
+                s["teacher"] = describe_params()
                 self._send(s)
             else:
                 self._send({"error": "nicht gefunden"}, 404)
@@ -587,7 +686,7 @@ def make_handler(engine, trainer, own):
                 elif self.path == "/train":
                     ok, msg = trainer.start(max(500, min(int(d.get("scenes", 5000)), 40000)),
                                             max(1, min(int(d.get("epochs", 8)), 60)),
-                                            "finetune" if d.get("mode") == "finetune" else "scratch")
+                                            bool(d.get("cont")))
                     self._send({"started": ok, "message": msg})
                 elif self.path == "/stop":
                     trainer.stop_flag = True
@@ -604,6 +703,7 @@ def main():
     ap.add_argument("--port", type=int, default=8778)
     ap.add_argument("--no-browser", action="store_true")
     a = ap.parse_args()
+    load_params()
     engine, own = Engine(), Own()
     trainer = Trainer(engine, own)
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(engine, trainer, own))
