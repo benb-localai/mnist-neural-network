@@ -602,8 +602,8 @@ document.getElementById('cN').onclick=function(){if(pred&&pred.kind&&!pred.noMod
 document.getElementById('cB').onclick=function(){setMode('P');setChosen({kind:'zurueck'},'E')};
 document.getElementById('cS').onclick=function(){setMode('P');setChosen({kind:'stopp'},'E')};
 document.getElementById('save').onclick=function(){
-  var ch=chosen||{kind:pred.teacher_kind,angle:pred.teacher};
-  var what=ch.kind=='vor'?ch.angle+'\u00b0':(ch.kind=='zurueck'?'zur\u00fcck':'Stopp');
+  var ch=chosen||{kind:pred.teacher_kind,angle:pred.teacher,src:'L'};
+  var what=(ch.kind=='vor'?ch.angle+'\u00b0':(ch.kind=='zurueck'?'zur\u00fcck':'Stopp'))+' \u2013 '+(ch.src=='L'?'Lehrer':(ch.src=='N'?'Netz':'deine Wahl'));
   post('/own',{img:Array.prototype.slice.call(img),goal:goal,kind:ch.kind,angle:ch.angle},function(r){
     if(r.error){document.getElementById('own').textContent='NICHT gespeichert: '+r.error;return;}
     document.getElementById('own').innerHTML='<span class="k">\u2713 gespeichert ('+what+', mit Spiegelbild)</span> &middot; Eigene Beispiele: '+r.own;
