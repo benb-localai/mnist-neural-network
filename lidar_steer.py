@@ -7,11 +7,13 @@ Das Netz sieht einen kleinen Ausschnitt um den LIDAR (1,5 m Durchmesser, oben = 
 Das Auto sitzt so im Bild: Lidar in der Mitte, vorn 20 cm, hinten 27 cm, seitlich je 11 cm.
 
 Kanal 1 = Lidar-Punkte, Kanal 2 = Strahl in Zielrichtung.
-Ausgabe = 39 Klassen: Lenkrichtung -90..90 Grad in 5-Grad-Schritten (0 = geradeaus),
-         dazu "Stopp" (die Klasse "zurueck" bleibt ungenutzt).
+Ausgabe = 41 Klassen: Lenkrichtung -90..90 Grad in 5-Grad-Schritten (0 = geradeaus), "Stopp"
+         und "zurueck mit Gegenlenken" (Front schwenkt nach links / nach rechts). Eine Klasse
+         ist unbenutzt (aus Kompatibilitaet mit frueheren Beispielen).
 
 Lehrer (nur zum Beschriften): von allen freien Richtungen die, die der Zielrichtung am
-naechsten ist. Keine freie Richtung vorwaerts: Stopp.
+naechsten ist. Keine freie Richtung vorwaerts: zurueck, wenn hinten frei (Front schwenkt zur
+Seite mit mehr Platz), sonst Stopp. Kein Zeitgeber: das Bild aendert sich beim Fahren von selbst.
 Der Lehrer arbeitet NUR auf dem Bild, also auch auf gemalten oder echten Bildern.
 
 Start:   python3 lidar_steer.py            (Browser oeffnet sich, 127.0.0.1:8778)
@@ -47,8 +49,9 @@ TEACHER_PATH = os.path.join(HERE, "lidar_teacher.json")
 
 FWD = np.arange(-90, 91, 5)                        # Lenkrichtungen vorwaerts
 NF = len(FWD)                                      # 37
-BACK, STOP = NF, NF + 1
-NB = NF + 2                                        # 39 Klassen
+BACK, STOP = NF, NF + 1                            # BACK (37) ist unbenutzt, bleibt nur damit alte Beispiele gueltig sind
+BL, BR = NF + 2, NF + 3                            # zurueck, Front schwenkt nach links / rechts (Gegenlenken)
+NB = NF + 4                                        # 41 Klassen
 CA = np.deg2rad(FWD)
 ANG = np.deg2rad(np.arange(360))
 DIR = np.stack([np.cos(ANG), np.sin(ANG)], 1)      # (vorn, rechts)
@@ -62,11 +65,17 @@ def action_of(k):
     """Klasse -> (Art, Winkel)"""
     if k < NF:
         return "vor", float(FWD[k])
-    return ("zurueck", 180.0) if k == BACK else ("stopp", None)
+    if k == BL:
+        return "zl", None
+    if k == BR:
+        return "zr", None
+    return "stopp", None
 
 
 def mirror_class(k):
-    return NF - 1 - k if k < NF else k
+    if k < NF:
+        return NF - 1 - k
+    return {BL: BR, BR: BL}.get(k, k)
 
 
 # ----------------------------------------------------------------- Szenen / Bild
@@ -125,6 +134,23 @@ def random_scene(rng):
     return ranges
 
 
+def dead_end_scene(rng):
+    """Sackgasse: Wand vorn, Waende seitlich, hinten meist offen (manchmal auch zu)."""
+    segs, circs = [], []
+    wf, tilt = rng.uniform(0.22, 0.45), rng.uniform(-0.4, 0.4)
+    wl, wr = rng.uniform(0.15, 0.42), rng.uniform(0.15, 0.42)
+    back = rng.uniform(-0.9, -0.15)
+    segs.append((wf - tilt * wl - 0.0, -wl - 0.25, wf + tilt * wr, wr + 0.25))      # Wand vorn (leicht schief)
+    for sign, w in ((-1, wl), (1, wr)):
+        if rng.random() < 0.8:                                                       # manchmal nur eine Seitenwand (Ecke)
+            segs.append((wf + tilt * sign * w, sign * w, back, sign * w))
+    if rng.random() < 0.25:
+        segs.append((-rng.uniform(0.33, 0.6), -1.0, -rng.uniform(0.33, 0.6), 1.0))   # hinten zu
+    ranges = cast(segs, circs) + rng.normal(0, 0.01, 360)
+    ranges[rng.random(360) < 0.03] = np.inf
+    return ranges
+
+
 def render(ranges):
     """360 Abstaende (m) -> 64x64 Bild, vorn = oben, Auto in der Mitte."""
     img = np.zeros((S, S), np.uint8)
@@ -177,35 +203,53 @@ _C, _S = np.cos(np.deg2rad(ALL))[:, None], np.sin(np.deg2rad(ALL))[:, None]
 
 def _blocked(f, r, margin_f, half_w):
     margin = np.where(FWDMASK, margin_f, MARGIN_B)
+    hw = np.where(FWDMASK, half_w, BODY_H + 0.05)           # hinten nur Autobreite + 5 cm: auch enge Sackgassen gehen
     d = f[None] * _C + r[None] * _S
     l = -f[None] * _S + r[None] * _C
-    hit = (d > 0) & (d < (EXT + margin)[:, None]) & (np.abs(l) < half_w) & ~in_body(f, r, 0.02)[None]
+    hit = (d > 0) & (d < (EXT + margin)[:, None]) & (np.abs(l) < hw[:, None]) & ~in_body(f, r, 0.02)[None]
     return hit.any(1)
 
 
+def side_room(f, r):
+    """Mehr Platz rechts (+) oder links (-) vorn: Abstand zum naechsten Punkt je Seite (max 1 m)."""
+    m = ~in_body(f, r, 0.0) & (f > 0)
+    f, r = f[m], r[m]
+    if not len(f):
+        return 0.0
+    bear = np.degrees(np.arctan2(r, f))
+    d = np.hypot(f, r)
+    left = d[(bear < -10) & (bear > -85)]
+    right = d[(bear > 10) & (bear < 85)]
+    return float(min(right.min() if len(right) else 1.0, 1.0) - min(left.min() if len(left) else 1.0, 1.0))
+
+
 def free_sets(img, p=None):
-    """(frei vorwaerts [37], frei rueckwaerts, Abstandswunsch-Sperre vorwaerts [37])."""
+    """(frei vorwaerts [37], frei rueckwaerts, Abstandswunsch-Sperre vorwaerts [37], Platz rechts minus links)."""
     p = p or PARAMS
     f, r = points(img)
     nb = _blocked(f, r, p["margin_f"], p["half_w"])
     wide = _blocked(f, r, p["margin_f"] + 0.15, p["half_w"] + 0.10)
-    return ~nb[:NF], bool(~nb[NF]), wide[:NF]
+    return ~nb[:NF], bool(~nb[NF]), wide[:NF], side_room(f, r)
 
 
 def teacher_class(free, goal, p=None):
     p = p or PARAMS
-    ff, fb, soft = free
+    ff, fb, soft, side = free
     if ff.any():
         cost = np.abs(wrap(FWD - goal)).astype(float) + p["w_clear"] * soft
         cost[~ff] = np.inf
         return int(np.argmin(cost))
-    return STOP                                   # nur Stopp - Rueckwaerts gibt es vorerst nicht
+    if fb:                                        # Sackgasse, hinten frei: zurueck und gegenlenken,
+        if abs(side) < 0.02:                      # sodass die Front zur Seite mit mehr Platz schwenkt
+            side = goal
+        return BR if side > 0 else BL
+    return STOP
 
 
 def class_free(free, k):
     if k < NF:
         return bool(free[0][k])
-    return bool(free[1]) if k == BACK else True
+    return bool(free[1]) if k in (BACK, BL, BR) else True
 
 
 def goal_from(x):
@@ -236,7 +280,7 @@ def fit_teacher(X, Y):
             for f, r in pts:
                 nb = _blocked(f, r, mf, hw)
                 wide = _blocked(f, r, mf + 0.15, hw + 0.10)
-                fr.append((~nb[:NF], bool(~nb[NF]), wide[:NF]))
+                fr.append((~nb[:NF], bool(~nb[NF]), wide[:NF], side_room(f, r)))
             for w in (0.0, 15.0, 30.0, 60.0):
                 p = {"margin_f": mf, "half_w": hw, "w_clear": w}
                 ok = sum(teacher_class(fr[i], goals[i], p) == Y[i] for i in range(len(X))) / len(X)
@@ -269,7 +313,7 @@ def make_dataset(n_scenes, per_scene=3, seed=0, progress=None):
     rng = np.random.default_rng(seed)
     X, Y, G = [], [], []
     for i in range(n_scenes):
-        img = render(random_scene(rng))
+        img = render(dead_end_scene(rng) if rng.random() < 0.12 else random_scene(rng))
         free = free_sets(img)
         for _ in range(per_scene):
             goal = rng.uniform(-60, 60) if rng.random() < 0.5 else rng.uniform(-180, 180)
@@ -350,7 +394,13 @@ class Engine:
         if not os.path.exists(MODEL_PATH):
             return
         from tensorflow import keras
-        self.model = keras.models.load_model(MODEL_PATH)
+        m = keras.models.load_model(MODEL_PATH)
+        if m.output_shape[-1] != NB:                     # altes Modell mit anderer Klassenzahl: sichern, neu trainieren
+            alt = MODEL_PATH.replace(".keras", f"_alt_{m.output_shape[-1]}klassen.keras")
+            if not os.path.exists(alt):
+                os.replace(MODEL_PATH, alt)
+            return
+        self.model = m
         try:
             with open(META_PATH) as fh:
                 self.meta = json.load(fh)
@@ -445,7 +495,7 @@ class Trainer:
                     before_h = float((old.predict(ohx, verbose=0).argmax(1) == ohy).mean())
                 backup = MODEL_PATH.replace(".keras", time.strftime("_alt_%Y%m%d-%H%M%S.keras"))
                 old.save(backup)
-            if cont and old is not None:
+            if cont and old is not None and old.output_shape[-1] == NB:
                 model = old
                 model.compile(optimizer=keras.optimizers.Adam(1e-4), loss="sparse_categorical_crossentropy", metrics=["accuracy"])
                 how = "weiter mit bisherigem Stand"
@@ -516,7 +566,7 @@ input[type=range]{width:300px}
   <p>Zielrichtung: <b id="gv">0</b>&deg;<br><input id="goal" type="range" min="-180" max="180" value="0"></p>
   <p id="res" style="font-size:16px"></p>
   <p>Richtig ist: <button id="cT" class="on">Lehrer</button><button id="cN">Netz</button>
-     Eigene Eingabe: <button id="mD">Richtung zeigen</button><button id="cS">Stopp</button> <span id="ch" class="y"></span></p>
+     Eigene Eingabe: <button id="mD">Richtung zeigen</button><button id="cZL">zur&uuml;ck, Front nach links</button><button id="cZR">zur&uuml;ck, Front nach rechts</button><button id="cS">Stopp</button> <span id="ch" class="y"></span></p>
   <button id="save">Als Beispiel speichern</button><button id="undo">R&uuml;ckg&auml;ngig</button>
   <div class="g" style="font-size:12px;margin-top:2px">Die Auswahl oben z&auml;hlt erst nach &bdquo;Speichern&ldquo;.</div>
   <div id="own" class="g" style="margin-top:4px"></div>
@@ -540,9 +590,11 @@ input[type=range]{width:300px}
    bei Winkel <input id="mang" type="number" value="50" min="10" max="90" style="width:46px">&deg;<br>
    Mitte-Versatz <input id="moff" type="number" value="0" style="width:46px">
    Gl&auml;ttung <input id="msm" type="number" value="0.5" min="0" max="0.9" step="0.1" style="width:46px">
-   Gas vorw&auml;rts <input id="mgas" type="number" value="0" min="0" max="100" style="width:46px"> (0 = nur lenken)</div>
+   Gas vorw&auml;rts <input id="mgas" type="number" value="0" min="0" max="100" style="width:46px"> (0 = nur lenken)<br>
+   Gas r&uuml;ckw&auml;rts <input id="mrev" type="number" value="0" min="0" max="60" style="width:46px">
+   Gegenlenken <input id="mcs" type="number" value="100" min="0" max="100" style="width:46px">%</div>
   <div id="mout" style="margin-top:4px">Sendet: nichts</div>
-  <div class="g" style="font-size:12px">Es wird nur gesendet, solange &bdquo;Lenken: AN&ldquo; steht. Das Netz lenkt, Gas gibt es nur, wenn die Richtung frei ist und das Netz nicht Stopp sagt.
+  <div class="g" style="font-size:12px">Es wird nur gesendet, solange &bdquo;Lenken: AN&ldquo; steht. Das Netz lenkt, Gas gibt es nur, wenn die Richtung (beim Zur&uuml;ckfahren: hinten) frei ist und das Netz nicht Stopp sagt.
   Anfassen, Malen, Einfrieren oder Wegklicken schaltet das Lenken sofort aus. Nicht gleichzeitig mit dem Handy steuern.</div>
   <hr style="border-color:#1f2a36">
   <p>Szenen <input id="n" type="number" value="5000" style="width:70px"> Epochen <input id="ep" type="number" value="8" style="width:50px">
@@ -552,7 +604,7 @@ input[type=range]{width:300px}
  </div>
 </main>
 <script>
-var BF=__BF__,BB=__BB__,BH=__BH__,S=64,SC=8,NF=__NF__,NB=NF+2,BACK=NF,STOP=NF+1,PX=512/1.5;
+var BF=__BF__,BB=__BB__,BH=__BH__,S=64,SC=8,NF=__NF__,NB=NF+4,BACK=NF,STOP=NF+1,BL=NF+2,BR=NF+3,PX=512/1.5;
 var img=new Uint8Array(S*S),goal=0,pred=null,tmr=null,mode='P',chosen=null;
 var cv=document.getElementById('cv'),c=cv.getContext('2d');
 function fa(k){return -90+5*k}
@@ -569,7 +621,7 @@ function draw(){
   function arrow(a,col,len,w,dash){var r=a*Math.PI/180,x=256+Math.sin(r)*len,y=256-Math.cos(r)*len;
     c.strokeStyle=col;c.lineWidth=w;c.setLineDash(dash||[]);c.beginPath();c.moveTo(256,256);c.lineTo(x,y);c.stroke();c.setLineDash([]);
     c.beginPath();c.arc(x,y,4,0,7);c.fillStyle=col;c.fill();}
-  function act(a){if(!a)return;if(a.kind=='vor')return a.angle;if(a.kind=='zurueck')return 180;return null}
+  function act(a){if(!a)return;if(a.kind=='vor')return a.angle;if(a.kind=='zl')return 150;if(a.kind=='zr')return 210;return null}
   arrow(goal,'#ffa657',250,1,[4,4]);
   if(pred){var t=act({kind:pred.teacher_kind,angle:pred.teacher});if(t!==null)arrow(t,'#8b949e',150,3);
     var n=act({kind:pred.kind,angle:pred.angle});if(n!==null)arrow(n,'#58a6ff',190,4);}
@@ -579,13 +631,13 @@ function draw(){
 function bars(){
   var b=document.getElementById('bars'),l=document.getElementById('lbl');
   if(!b.children.length){for(var k=0;k<NB;k++){b.appendChild(document.createElement('div'));var s=document.createElement('span');
-    s.textContent=k<NF?((k%6==0)?fa(k):''):(k==STOP?'stop':'');l.appendChild(s);}}
+    s.textContent=k<NF?((k%6==0)?fa(k):''):(k==STOP?'stop':(k==BL?'zL':(k==BR?'zR':'')));l.appendChild(s);}}
   var mx=pred?Math.max.apply(null,pred.probs):0;
   for(var k=0;k<NB;k++){var d=b.children[k];d.style.height=(pred?pred.probs[k]*70:0)+'px';d.className=(pred&&pred.probs[k]==mx)?'top':'';}
 }
 function post(u,o,cb){var x=new XMLHttpRequest();x.open('POST',u);x.setRequestHeader('Content-Type','application/json');
   x.onload=function(){try{cb(JSON.parse(x.responseText))}catch(e){}};x.send(JSON.stringify(o));}
-function name(kind,a){return kind=='vor'?(a+'&deg;'):(kind=='zurueck'?'zur&uuml;ck':'STOPP')}
+function name(kind,a){return kind=='vor'?(a+'&deg;'):(kind=='zl'?'zur&uuml;ck, Front links':(kind=='zr'?'zur&uuml;ck, Front rechts':'STOPP'))}
 function ask(){post('/predict',{img:Array.prototype.slice.call(img),goal:goal},applyPred)}
 function applyPred(r){
   {
@@ -600,13 +652,13 @@ function applyPred(r){
 function later(){clearTimeout(tmr);tmr=setTimeout(ask,70)}
 function saveText(){
   var b=document.getElementById('save');
-  if(chosen){b.innerHTML='Speichern: <b>'+(chosen.kind=='vor'?chosen.angle+'&deg;':(chosen.kind=='zurueck'?'zur&uuml;ck':'Stopp'))+(chosen.src=='N'?' (Netz)':' (deine Wahl)')+'</b>';}
+  if(chosen){b.innerHTML='Speichern: <b>'+name(chosen.kind,chosen.angle)+(chosen.src=='N'?' (Netz)':' (deine Wahl)')+'</b>';}
   else if(pred&&pred.teacher_kind){b.innerHTML='Speichern: <b>'+name(pred.teacher_kind,pred.teacher)+' (Lehrer)</b>';}
   else b.textContent='Als Beispiel speichern';
   b.className=chosen?'on':'';
 }
 function setChosen(ch,src){if(ch)freeze();chosen=ch;if(ch)ch.src=src;
-  document.getElementById('ch').textContent=ch?((src=='N'?'Netz: ':'gew\u00e4hlt: ')+(ch.kind=='vor'?ch.angle+'\u00b0':ch.kind)):'';
+  document.getElementById('ch').textContent=ch?((src=='N'?'Netz: ':'gew\u00e4hlt: ')+name(ch.kind,ch.angle).replace(/&deg;/,'\u00b0').replace(/&uuml;/,'\u00fc')):'';
   document.getElementById('cT').className=ch?'':'on';document.getElementById('cN').className=src=='N'?'on':'';
   document.getElementById('mD').className=mode=='D'?'on':'';saveText();draw();}
 var down=false,erase=false;
@@ -628,10 +680,12 @@ document.getElementById('clr').onclick=function(){freeze();img.fill(0);setChosen
 document.getElementById('rnd').onclick=function(){freeze();post('/scene',{},function(r){img=Uint8Array.from(r.img);setChosen(null);ask()})};
 document.getElementById('cT').onclick=function(){setMode('P');setChosen(null)};
 document.getElementById('cN').onclick=function(){if(pred&&pred.kind&&!pred.noModel){setMode('P');setChosen({kind:pred.kind,angle:pred.angle},'N')}};
+document.getElementById('cZL').onclick=function(){setMode('P');setChosen({kind:'zl'},'E')};
+document.getElementById('cZR').onclick=function(){setMode('P');setChosen({kind:'zr'},'E')};
 document.getElementById('cS').onclick=function(){setMode('P');setChosen({kind:'stopp'},'E')};
 document.getElementById('save').onclick=function(){freeze();
   var ch=chosen||{kind:pred.teacher_kind,angle:pred.teacher,src:'L'};
-  var what=(ch.kind=='vor'?ch.angle+'\u00b0':(ch.kind=='zurueck'?'zur\u00fcck':'Stopp'))+' \u2013 '+(ch.src=='L'?'Lehrer':(ch.src=='N'?'Netz':'deine Wahl'));
+  var what=name(ch.kind,ch.angle)+' \u2013 '+(ch.src=='L'?'Lehrer':(ch.src=='N'?'Netz':'deine Wahl'));
   post('/own',{img:Array.prototype.slice.call(img),goal:goal,kind:ch.kind,angle:ch.angle},function(r){
     if(r.error){document.getElementById('own').textContent='NICHT gespeichert: '+r.error;return;}
     document.getElementById('own').innerHTML='<span class="k">\u2713 gespeichert ('+what+', mit Spiegelbild)</span> &middot; Eigene Beispiele: '+r.own;
@@ -730,7 +784,7 @@ function finishCal(){
 }
 
 // ---------------- Auto lenken (sendet nur bei "Lenken: AN") ----------------
-var mws=null,armed=false,netCmd=null,smS=0,MID=['ml','mr','mang','moff','msm'];
+var mws=null,armed=false,netCmd=null,smS=0,MID=['ml','mr','mang','moff','msm','mcs'];
 function mnum(id,d){var v=parseFloat(document.getElementById(id).value);return isFinite(v)?v:d}
 function mclamp(v,a,b){return Math.max(a,Math.min(b,v))}
 try{MID.forEach(function(i){var v=localStorage.getItem('m_'+i);if(v!==null)document.getElementById(i).value=v});}catch(e){}
@@ -748,6 +802,12 @@ function mtick(){
   if(!live||frozen||!mws||mws.readyState!==1){setArmed(false,'Radar/Auto getrennt');return}
   var t=0,target=0,txt;
   if(!netCmd||Date.now()-netCmd.time>700){txt='kein frisches Netz-Ergebnis - Stopp';}
+  else if(netCmd.kind==='zl'||netCmd.kind==='zr'){      // rueckwaerts: Front soll zur Seite schwenken -> Servo zur Gegenseite
+    var left=netCmd.kind==='zl',rv=mclamp(mnum('mrev',0),0,60),cs=mclamp(mnum('mcs',100),0,100)/100;
+    target=(left?mnum('mr',160):mnum('ml',-160))*cs+mnum('moff',0);
+    t=(netCmd.free&&rv>0)?-rv:0;
+    txt='Netz: zurueck, Front nach '+(left?'links':'rechts')+(rv>0&&!netCmd.free?' | hinten nicht frei - kein Gas':'');
+  }
   else if(netCmd.kind!=='vor'){txt='Netz sagt Stopp';}
   else{
     var L=mnum('ml',-160),R=mnum('mr',160),A=mclamp(mnum('mang',50),10,90),f=mclamp(netCmd.angle/A,-1,1);
@@ -757,6 +817,7 @@ function mtick(){
     txt='Netz '+netCmd.angle+'\u00b0'+(g>0&&!t?' | Richtung nicht frei - kein Gas':'');
   }
   var a=mclamp(mnum('msm',0.5),0,0.9);smS=a*smS+(1-a)*target;
+  if(t<0&&Math.abs(smS-target)>40){t=0;txt+=' | Lenkung noch nicht eingeschlagen';}   // erst gegenlenken, dann rueckwaerts
   var s=Math.round(mclamp(smS,-255,255));
   msend(t,s);
   document.getElementById('mout').textContent='Sendet: Gas '+t+' | Lenkung '+s+'  ('+txt+')';
@@ -845,6 +906,10 @@ def make_handler(engine, trainer, own):
                     kind = d.get("kind")
                     if kind == "vor":
                         k = int(round((max(-90.0, min(90.0, float(d["angle"]))) + 90) / 5))
+                    elif kind == "zl":
+                        k = BL
+                    elif kind == "zr":
+                        k = BR
                     elif kind in ("zurueck", "stopp"):
                         k = STOP
                     else:
