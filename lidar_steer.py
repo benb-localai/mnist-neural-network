@@ -1196,9 +1196,9 @@ class Mapper:
             self._grow(np.floor((ax - self.ox) / self.RES).astype(int), np.floor((ay - self.oy) / self.RES).astype(int))
             ix, iy = np.floor((wx - self.ox) / self.RES).astype(int), np.floor((wy - self.oy) / self.RES).astype(int)
             jx, jy = np.floor((fx - self.ox) / self.RES).astype(int), np.floor((fy - self.oy) / self.RES).astype(int)
-            self.H[jy, jx] = np.maximum(self.H[jy, jx] - 0.12, 0)
+            self.H[jy, jx] = np.maximum(self.H[jy, jx] - 0.22, 0)
             self.F[jy, jx] = True
-            self.H[iy, ix] = np.minimum(self.H[iy, ix] + 1.0, 6.0)
+            self.H[iy, ix] = np.minimum(self.H[iy, ix] + 1.0, 5.0)
             ny, nx = self.H.shape
             cx, cy = np.concatenate([ix, jx]), np.concatenate([iy, jy])
             r0, r1 = max(cy.min() - 8, 0), min(cy.max() + 9, ny)
@@ -1319,7 +1319,7 @@ class Mapper:
             if known.any() and self.rev != self._png_rev and time.time() - self._png_t > 0.4:
                 yy, xx = np.nonzero(known)
                 r0, r1, c0, c1 = max(yy.min() - 10, 0), min(yy.max() + 11, known.shape[0]), max(xx.min() - 10, 0), min(xx.max() + 11, known.shape[1])
-                i = np.clip(self.H[r0:r1, c0:c1] / 3.0, 0, 1)[..., None]
+                i = np.clip((self.H[r0:r1, c0:c1] - 0.9) / 2.0, 0, 1)[..., None]   # einzelne Zufallstreffer werden nicht gezeichnet
                 fr = self.F[r0:r1, c0:c1][..., None]
                 rgb = np.where(fr, np.array([22, 32, 28]), np.array([6, 9, 12])) * (1 - i) + np.array([63, 185, 80]) * i
                 self._png = _png_rgb(np.flipud(rgb).astype(np.uint8))
