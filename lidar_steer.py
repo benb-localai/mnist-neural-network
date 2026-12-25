@@ -569,32 +569,49 @@ PAGE = r"""<!doctype html><html lang="de"><meta charset="utf-8"><title>Lidar-Len
 <style>
 body{margin:0;background:#0b0e12;color:#cfd8e3;font:14px system-ui,sans-serif}
 header{padding:10px 16px;border-bottom:1px solid #1f2a36;font-weight:600}
-main{display:flex;gap:18px;padding:16px;flex-wrap:wrap}
-canvas{background:#05080b;border:1px solid #1f2a36;cursor:crosshair;touch-action:none}
-.p{min-width:320px;max-width:460px}
+main{display:grid;grid-template-columns:repeat(auto-fill,minmax(400px,1fr));gap:14px;padding:16px;align-items:start}
+canvas{background:#05080b;border:1px solid #1f2a36;cursor:crosshair;touch-action:none;max-width:100%;height:auto}
+.pn{background:#0e141b;border:1px solid #1f2a36;border-radius:8px;min-width:0}
+.pn.w2{grid-column:span 2}
+.ph{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid #1f2a36;cursor:grab;font-weight:600;user-select:none}
+.ph .sp{flex:1}.ph button{margin:0;padding:1px 8px;font-size:13px}
+.pb{padding:10px 12px}
+.pn.drag{opacity:.35}.pn.over{outline:2px dashed #58a6ff}
+@media(max-width:860px){.pn.w2{grid-column:span 1}}
+header button{float:right;margin:-3px 0 0;padding:2px 10px;font-size:12px}
 button{background:#17212c;color:#cfd8e3;border:1px solid #2b3a4a;padding:6px 12px;border-radius:6px;cursor:pointer;margin:0 6px 6px 0}
 button:hover{background:#1f2e3d}button.on{background:#264b73;border-color:#58a6ff}
 .k{color:#7ee787}.b{color:#58a6ff}.g{color:#8b949e}.o{color:#ffa657}.y{color:#e3b341}
-input[type=range]{width:300px}
-#bars{display:flex;gap:1px;align-items:flex-end;height:70px;margin-top:6px;width:512px}
+input[type=range]{width:100%;max-width:300px}
+#bars{display:flex;gap:1px;align-items:flex-end;height:70px;margin-top:6px;width:100%;max-width:512px}
 #bars div{flex:1;background:#264b73;min-height:1px}
 #bars div.top{background:#58a6ff}
-#lbl{display:flex;gap:1px;font-size:9px;color:#6b7785;width:512px}#lbl span{flex:1;text-align:center;overflow:visible;white-space:nowrap}
+#lbl{display:flex;gap:1px;font-size:9px;color:#6b7785;width:100%;max-width:512px}#lbl span{flex:1;text-align:center;overflow:visible;white-space:nowrap}
 #st{white-space:pre-wrap;color:#8b949e;margin-top:6px}
 </style>
-<header>Lidar-Lenkung &ndash; Ausschnitt 1,5 m um den Lidar, oben = vorn</header>
-<main>
- <div>
+<header>Lidar-Lenkung &ndash; Ausschnitt 1,5 m um den Lidar, oben = vorn <button id="lay0" title="Reihenfolge und Breiten zuruecksetzen">Layout zur&uuml;cksetzen</button></header>
+<main id="pm">
+ <section class="pn" data-id="bild">
+  <div class="ph"><span>&#8942;&#8942; Bild</span><span class="sp"></span><button class="wb" title="breiter / schmaler">&harr;</button></div>
+  <div class="pb">
   <canvas id="cv" width="512" height="512"></canvas>
   <div id="bars"></div><div id="lbl"></div>
- </div>
- <div class="p">
+  </div>
+ </section>
+ <section class="pn" data-id="netz">
+  <div class="ph"><span>&#8942;&#8942; Ziel &amp; Netz</span><span class="sp"></span><button class="wb" title="breiter / schmaler">&harr;</button></div>
+  <div class="pb">
   <p><span class="k">gruen</span> Hindernis &middot; <span class="o">orange</span> Zielrichtung &middot;
      <span class="b">blau</span> Netz &middot; <span class="g">grau</span> Lehrer &middot; <span class="y">gelb</span> deine Wahl</p>
   <button id="clr">Leeren</button><button id="rnd">Zufallsszene</button>
   <div class="g" style="font-size:12px;margin-bottom:6px">Malen im Bild (Shift/Rechtsklick radiert). Nach &bdquo;Richtung zeigen&ldquo; ins Bild klicken (Auto-Mitte = Lidar), danach wieder malen.</div>
   <p>Zielrichtung: <b id="gv">0</b>&deg;<br><input id="goal" type="range" min="-180" max="180" value="0"></p>
   <p id="res" style="font-size:16px"></p>
+  </div>
+ </section>
+ <section class="pn" data-id="bsp">
+  <div class="ph"><span>&#8942;&#8942; Beispiel speichern</span><span class="sp"></span><button class="wb" title="breiter / schmaler">&harr;</button></div>
+  <div class="pb">
   <p style="margin:4px 0;font-size:13px" class="g">Merkzettel: <label><input type="checkbox" id="gR"> f&auml;hrt r&uuml;ckw&auml;rts</label>
      &middot; nicht geklappt: <select id="gA"><option value="0">keine Seite</option><option value="-1">links</option><option value="1">rechts</option></select>
      <span id="gl"></span></p>
@@ -603,8 +620,12 @@ input[type=range]{width:300px}
   <button id="save">Als Beispiel speichern</button><button id="undo">R&uuml;ckg&auml;ngig</button>
   <div class="g" style="font-size:12px;margin-top:2px">Die Auswahl oben z&auml;hlt erst nach &bdquo;Speichern&ldquo;.</div>
   <div id="own" class="g" style="margin-top:4px"></div>
-  <hr style="border-color:#1f2a36">
-  <div><b>Live-Radar</b> <span id="lst" class="g">nicht verbunden</span></div>
+  </div>
+ </section>
+ <section class="pn" data-id="live">
+  <div class="ph"><span>&#8942;&#8942; Live-Radar</span><span class="sp"></span><button class="wb" title="breiter / schmaler">&harr;</button></div>
+  <div class="pb">
+  <div>Status: <span id="lst" class="g">nicht verbunden</span></div>
   <p style="margin:6px 0"><input id="wsu" value="ws://172.20.10.3/ws" style="width:210px">
   <button id="wsb">Verbinden</button><button id="frz" disabled>Einfrieren</button></p>
   <p style="margin:6px 0"><button id="cal">Front kalibrieren</button>
@@ -612,8 +633,12 @@ input[type=range]{width:300px}
   <canvas id="rc" width="360" height="360" style="cursor:default"></canvas>
   <div class="g" style="font-size:12px">Das Live-Radar liest nur. Kreis = Ausschnitt des Netzes (0,75 m).
   Beim Malen, Waehlen oder Speichern wird das Live-Bild eingefroren.</div>
-  <hr style="border-color:#1f2a36">
-  <div><b>Auto lenken</b> <span id="mst" class="g">nicht verbunden</span></div>
+  </div>
+ </section>
+ <section class="pn" data-id="lenk">
+  <div class="ph"><span>&#8942;&#8942; Auto lenken</span><span class="sp"></span><button class="wb" title="breiter / schmaler">&harr;</button></div>
+  <div class="pb">
+  <div>Status: <span id="mst" class="g">nicht verbunden</span></div>
   <p style="margin:6px 0"><input id="mwu" value="ws://172.20.10.2/ws" style="width:210px">
   <button id="mwb">Verbinden</button></p>
   <p style="margin:6px 0"><button id="mgo" disabled>Lenken: AUS</button>
@@ -628,13 +653,18 @@ input[type=range]{width:300px}
    Gegenlenken <input id="mcs" type="number" value="100" min="0" max="100" style="width:46px">%</div>
   <div id="mout" style="margin-top:4px">Sendet: nichts</div>
   <div class="g" style="font-size:12px">Es wird nur gesendet, solange &bdquo;Lenken: AN&ldquo; steht. Das Netz lenkt, Gas gibt es nur, wenn die Richtung (beim Zur&uuml;ckfahren: hinten) frei ist und das Netz nicht Stopp sagt.
-  Anfassen, Malen, Einfrieren oder Wegklicken schaltet das Lenken sofort aus. Nicht gleichzeitig mit dem Handy steuern.</div>
-  <hr style="border-color:#1f2a36">
+  Anfassen, Malen, Einfrieren oder Wegklicken schaltet das Lenken sofort aus; es startet nach dem Laden immer auf AUS. Nicht gleichzeitig mit dem Handy steuern.</div>
+  </div>
+ </section>
+ <section class="pn" data-id="train">
+  <div class="ph"><span>&#8942;&#8942; Training</span><span class="sp"></span><button class="wb" title="breiter / schmaler">&harr;</button></div>
+  <div class="pb">
   <p>Szenen <input id="n" type="number" value="5000" style="width:70px"> Epochen <input id="ep" type="number" value="8" style="width:50px">
   <button id="train">Trainieren</button><button id="stop">Stopp</button><br>
   <label><input type="checkbox" id="cont"> mit bisherigem Stand weitermachen (schneller)</label></p>
   <div id="st"></div><canvas id="hc" width="300" height="110" style="cursor:default"></canvas>
- </div>
+  </div>
+ </section>
 </main>
 <script>
 var BF=__BF__,BB=__BB__,BH=__BH__,S=64,SC=8,NF=__NF__,NB=NF+4,BACK=NF,STOP=NF+1,BL=NF+2,BR=NF+3,PX=512/1.5;
@@ -887,6 +917,39 @@ document.addEventListener('keydown',function(e){if(e.key===' '&&e.target.tagName
 document.addEventListener('visibilitychange',function(){if(document.hidden)setArmed(false,'Fenster verdeckt')});
 window.addEventListener('blur',function(){setArmed(false,'Fenster nicht aktiv')});
 window.addEventListener('beforeunload',function(){if(armed)msend(0,0)});
+
+// ---------------- Layout: Panels verschieben (am Kopf ziehen), breiter/schmaler, wird gemerkt ----------------
+(function(){
+  var main=document.getElementById('pm'),KEY='lidar_layout',dragged=null;
+  var panels=[].slice.call(main.children);
+  function save(){var o={order:[].map.call(main.children,function(p){return p.dataset.id}),
+      wide:[].filter.call(main.children,function(p){return p.classList.contains('w2')}).map(function(p){return p.dataset.id})};
+    try{localStorage.setItem(KEY,JSON.stringify(o))}catch(e){}}
+  try{var st=JSON.parse(localStorage.getItem(KEY)||'null');
+    if(st){(st.order||[]).forEach(function(id){var p=main.querySelector('[data-id="'+id+'"]');if(p)main.appendChild(p)});
+      panels.forEach(function(p){if((st.order||[]).indexOf(p.dataset.id)<0)main.appendChild(p)});
+      panels.forEach(function(p){p.classList.toggle('w2',(st.wide||[]).indexOf(p.dataset.id)>=0)});}}catch(e){}
+  function clear(){panels.forEach(function(p){p.classList.remove('over')})}
+  panels.forEach(function(p){
+    var h=p.querySelector('.ph');h.draggable=true;
+    h.addEventListener('dragstart',function(e){dragged=p;p.classList.add('drag');e.dataTransfer.effectAllowed='move';
+      try{e.dataTransfer.setData('text/plain',p.dataset.id);e.dataTransfer.setDragImage(p,20,10)}catch(_){}});
+    h.addEventListener('dragend',function(){p.classList.remove('drag');clear();dragged=null;save()});
+    p.addEventListener('dragover',function(e){if(!dragged||dragged===p)return;e.preventDefault();clear();p.classList.add('over')});
+    p.addEventListener('drop',function(e){e.preventDefault();clear();if(!dragged||dragged===p)return;
+      var kids=[].slice.call(main.children);
+      if(kids.indexOf(dragged)<kids.indexOf(p))main.insertBefore(dragged,p.nextSibling);else main.insertBefore(dragged,p);save()});
+    p.querySelector('.wb').onclick=function(){p.classList.toggle('w2');save()};
+  });
+  document.getElementById('lay0').onclick=function(){try{localStorage.removeItem(KEY)}catch(e){};location.reload()};
+})();
+// ---------------- Eingaben merken (Lenken selbst startet immer AUS) ----------------
+['wsu','mwu','mgas','mrev','n','ep','cont'].forEach(function(id){
+  var e=document.getElementById(id),k='f_'+id;if(!e)return;
+  try{var v=localStorage.getItem(k);if(v!==null){if(e.type==='checkbox')e.checked=(v==='1');else e.value=v}}catch(_){}
+  function sv(){try{localStorage.setItem(k,e.type==='checkbox'?(e.checked?'1':'0'):e.value)}catch(_){}}
+  e.addEventListener('change',sv);e.addEventListener('input',sv);
+});
 drawRadar(null);
 draw();bars();ask();poll();
 </script></html>"""
