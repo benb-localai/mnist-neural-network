@@ -518,6 +518,15 @@ input[type=range]{width:300px}
   <div class="g" style="font-size:12px;margin-top:2px">Die Auswahl oben z&auml;hlt erst nach &bdquo;Speichern&ldquo;.</div>
   <div id="own" class="g" style="margin-top:4px"></div>
   <hr style="border-color:#1f2a36">
+  <div><b>Live-Radar</b> <span id="lst" class="g">nicht verbunden</span></div>
+  <p style="margin:6px 0"><input id="wsu" value="ws://172.20.10.3/ws" style="width:210px">
+  <button id="wsb">Verbinden</button><button id="frz" disabled>Einfrieren</button></p>
+  <p style="margin:6px 0"><button id="cal">Front kalibrieren</button>
+  <label><input type="checkbox" id="mir"> links/rechts tauschen</label> <span id="cals" class="g"></span></p>
+  <canvas id="rc" width="360" height="360" style="cursor:default"></canvas>
+  <div class="g" style="font-size:12px">Nur lesen &ndash; es werden keine Befehle ans Auto geschickt. Kreis = Ausschnitt des Netzes (0,75 m).
+  Beim Malen, Waehlen oder Speichern wird das Live-Bild eingefroren.</div>
+  <hr style="border-color:#1f2a36">
   <p>Szenen <input id="n" type="number" value="5000" style="width:70px"> Epochen <input id="ep" type="number" value="8" style="width:50px">
   <button id="train">Trainieren</button><button id="stop">Stopp</button><br>
   <label><input type="checkbox" id="cont"> mit bisherigem Stand weitermachen (schneller)</label></p>
@@ -559,14 +568,16 @@ function bars(){
 function post(u,o,cb){var x=new XMLHttpRequest();x.open('POST',u);x.setRequestHeader('Content-Type','application/json');
   x.onload=function(){try{cb(JSON.parse(x.responseText))}catch(e){}};x.send(JSON.stringify(o));}
 function name(kind,a){return kind=='vor'?(a+'&deg;'):(kind=='zurueck'?'zur&uuml;ck':'STOPP')}
-function ask(){
-  post('/predict',{img:Array.prototype.slice.call(img),goal:goal},function(r){
+function ask(){post('/predict',{img:Array.prototype.slice.call(img),goal:goal},applyPred)}
+function applyPred(r){
+  {
     pred=r.error?null:r;draw();bars();
     var tt=name(r.teacher_kind,r.teacher);
     document.getElementById('res').innerHTML=r.error?(r.error+'<br>Lehrer: <b>'+tt+'</b>'):
       'Netz: <b class="b">'+name(r.kind,r.angle)+'</b> &middot; Lehrer: <b>'+tt+'</b> &middot; Richtung '+(r.free?'<span class="k">frei</span>':'<b style="color:#f85149">BLOCKIERT</b>');
     document.getElementById('own').textContent='Eigene Beispiele: '+r.own;saveText();
-    if(r.error){pred={probs:new Array(NB).fill(0),teacher:r.teacher,teacher_kind:r.teacher_kind,kind:'stopp',angle:null,noModel:true};draw();}});
+    if(r.error){pred={probs:new Array(NB).fill(0),teacher:r.teacher,teacher_kind:r.teacher_kind,kind:'stopp',angle:null,noModel:true};draw();}
+  }
 }
 function later(){clearTimeout(tmr);tmr=setTimeout(ask,70)}
 function saveText(){
@@ -576,13 +587,13 @@ function saveText(){
   else b.textContent='Als Beispiel speichern';
   b.className=chosen?'on':'';
 }
-function setChosen(ch,src){chosen=ch;if(ch)ch.src=src;
+function setChosen(ch,src){if(ch)freeze();chosen=ch;if(ch)ch.src=src;
   document.getElementById('ch').textContent=ch?((src=='N'?'Netz: ':'gew\u00e4hlt: ')+(ch.kind=='vor'?ch.angle+'\u00b0':ch.kind)):'';
   document.getElementById('cT').className=ch?'':'on';document.getElementById('cN').className=src=='N'?'on':'';
   document.getElementById('mD').className=mode=='D'?'on':'';saveText();draw();}
 var down=false,erase=false;
 function pos(e){var r=cv.getBoundingClientRect();return [(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height]}
-function paint(e){var p=pos(e),x=Math.floor(p[0]*S),y=Math.floor(p[1]*S);
+function paint(e){freeze();var p=pos(e),x=Math.floor(p[0]*S),y=Math.floor(p[1]*S);
   for(var dy=-1;dy<=1;dy++)for(var dx=-1;dx<=1;dx++){var xx=x+dx,yy=y+dy;if(xx>=0&&xx<S&&yy>=0&&yy<S)img[yy*S+xx]=erase?0:1;}
   draw();later();}
 cv.addEventListener('pointerdown',function(e){
@@ -595,13 +606,13 @@ cv.addEventListener('contextmenu',function(e){e.preventDefault()});
 function setMode(m){mode=m;document.getElementById('mD').className=m=='D'?'on':'';cv.style.cursor=m=='D'?'pointer':'crosshair'}
 document.getElementById('mD').onclick=function(){setMode(mode=='D'?'P':'D')};
 document.getElementById('goal').oninput=function(){goal=+this.value;document.getElementById('gv').textContent=goal;if(chosen)setChosen(null);draw();later()};
-document.getElementById('clr').onclick=function(){img.fill(0);setChosen(null);ask()};
-document.getElementById('rnd').onclick=function(){post('/scene',{},function(r){img=Uint8Array.from(r.img);setChosen(null);ask()})};
+document.getElementById('clr').onclick=function(){freeze();img.fill(0);setChosen(null);ask()};
+document.getElementById('rnd').onclick=function(){freeze();post('/scene',{},function(r){img=Uint8Array.from(r.img);setChosen(null);ask()})};
 document.getElementById('cT').onclick=function(){setMode('P');setChosen(null)};
 document.getElementById('cN').onclick=function(){if(pred&&pred.kind&&!pred.noModel){setMode('P');setChosen({kind:pred.kind,angle:pred.angle},'N')}};
 document.getElementById('cB').onclick=function(){setMode('P');setChosen({kind:'zurueck'},'E')};
 document.getElementById('cS').onclick=function(){setMode('P');setChosen({kind:'stopp'},'E')};
-document.getElementById('save').onclick=function(){
+document.getElementById('save').onclick=function(){freeze();
   var ch=chosen||{kind:pred.teacher_kind,angle:pred.teacher,src:'L'};
   var what=(ch.kind=='vor'?ch.angle+'\u00b0':(ch.kind=='zurueck'?'zur\u00fcck':'Stopp'))+' \u2013 '+(ch.src=='L'?'Lehrer':(ch.src=='N'?'Netz':'deine Wahl'));
   post('/own',{img:Array.prototype.slice.call(img),goal:goal,kind:ch.kind,angle:ch.angle},function(r){
@@ -619,6 +630,87 @@ function hist(h){hc.fillStyle='#05080b';hc.fillRect(0,0,300,110);if(!h.length)re
 function poll(){var x=new XMLHttpRequest();x.open('GET','/status');x.onload=function(){var s=JSON.parse(x.responseText);
   document.getElementById('st').textContent=s.phase+' '+(s.epochs?s.epoch+'/'+s.epochs:'')+'\n'+s.message+(s.running?'':'\nLehrer: '+s.teacher);hist(s.history||[]);
   if(s.running)setTimeout(poll,800);else if(s.phase=='Fertig')ask();};x.send();}
+
+// ---------------- Live-Radar (nur lesen) ----------------
+var ws=null,live=false,frozen=false,calF=0,mirror=false,lastScan=null,inflight=false,lastSend=0,scanN=0,calBuf=null,RC=document.getElementById('rc').getContext('2d');
+try{calF=+localStorage.getItem('calF')||0;mirror=localStorage.getItem('mir')=='1';}catch(e){}
+document.getElementById('mir').checked=mirror;
+function parseScan(data){
+  try{var str=String(data),tab=str.lastIndexOf('\t');if(tab>0)str=str.substring(0,tab).trim();
+    var last=Math.max(str.lastIndexOf(']'),str.lastIndexOf('}'));if(last>0&&last<str.length-1)str=str.substring(0,last+1);
+    var o=JSON.parse(str);
+    if(Array.isArray(o)&&o.length>0&&o[0].angle!==undefined&&o[0].distance!==undefined)return o;
+    if(o.scan)return o.scan;
+    if(o.distances)return o.distances.map(function(d,i){return {angle:i,distance:d}});
+  }catch(e){}
+  return null;
+}
+function toRanges(scan){            // Radar (mm, Winkel links herum) -> 360 Werte in m, 0 = vorn, im Uhrzeigersinn
+  var r=new Array(360).fill(null);
+  scan.forEach(function(p){if(!(p.distance>20))return;
+    var cw=mirror?(p.angle-calF):(calF-p.angle),i=((Math.round(cw)%360)+360)%360,m=p.distance/1000;
+    if(r[i]===null||m<r[i])r[i]=m;});
+  return r;
+}
+function drawRadar(rg){
+  var SCR=72,cx=180,cy=180;RC.fillStyle='#05080b';RC.fillRect(0,0,360,360);
+  RC.strokeStyle='#14202b';RC.lineWidth=1;[0.5,1,1.5,2,2.5].forEach(function(m){RC.beginPath();RC.arc(cx,cy,m*SCR,0,7);RC.stroke();});
+  RC.fillStyle='rgba(230,237,243,0.22)';RC.fillRect(cx-0.15*SCR,cy-0.15*SCR,0.30*SCR,0.60*SCR);
+  RC.strokeStyle='#e6edf3';RC.strokeRect(cx-0.15*SCR,cy-0.15*SCR,0.30*SCR,0.60*SCR);
+  RC.fillStyle='#f85149';RC.fillRect(cx-0.15*SCR,cy-0.15*SCR,0.30*SCR,3);
+  RC.fillStyle='#3fb950';
+  if(rg)for(var i=0;i<360;i++){if(rg[i]===null)continue;var a=i*Math.PI/180;
+    RC.fillRect(cx+rg[i]*Math.sin(a)*SCR-1,cy-rg[i]*Math.cos(a)*SCR-1,3,3);}
+  RC.strokeStyle='#58a6ff';RC.lineWidth=1.5;RC.beginPath();RC.arc(cx,cy,0.75*SCR,0,7);RC.stroke();RC.lineWidth=1;
+}
+function setFrozen(f){frozen=f;var b=document.getElementById('frz');b.textContent=f?'Live fortsetzen':'Einfrieren';b.className=f?'on':'';}
+function freeze(){if(live&&!frozen)setFrozen(true)}
+function liveStatus(t){document.getElementById('lst').textContent=t}
+document.getElementById('wsb').onclick=function(){
+  if(ws){ws.close();return}
+  var url=document.getElementById('wsu').value;liveStatus('verbinde ...');
+  try{ws=new WebSocket(url)}catch(e){liveStatus('Adresse ungueltig');ws=null;return}
+  ws.onopen=function(){live=true;scanN=0;document.getElementById('wsb').textContent='Trennen';document.getElementById('frz').disabled=false;liveStatus('verbunden')};
+  ws.onclose=function(){live=false;ws=null;setFrozen(false);document.getElementById('wsb').textContent='Verbinden';document.getElementById('frz').disabled=true;liveStatus('getrennt')};
+  ws.onerror=function(){liveStatus('Fehler - Adresse/Netz pruefen')};
+  ws.onmessage=function(ev){
+    var scan=parseScan(ev.data);if(!scan||scan.length<=5)return;
+    lastScan=scan;scanN++;liveStatus(scan.length+' Punkte | #'+scanN+(frozen?' | eingefroren':''));
+    if(calBuf){calBuf.push(scan);if(calBuf.length>=15)finishCal();return}
+    if(frozen)return;
+    var rg=toRanges(scan);drawRadar(rg);
+    var now=Date.now();if(inflight||now-lastSend<200)return;
+    inflight=true;lastSend=now;
+    post('/scan',{ranges:rg,goal:goal},function(r){inflight=false;if(frozen||r.img===undefined)return;
+      img=Uint8Array.from(r.img);setChosen(null);applyPred(r);});
+  };
+};
+document.getElementById('frz').onclick=function(){setFrozen(!frozen)};
+document.getElementById('mir').onchange=function(){mirror=this.checked;try{localStorage.setItem('mir',mirror?'1':'0')}catch(e){};if(lastScan)drawRadar(toRanges(lastScan))};
+document.getElementById('cal').onclick=function(){
+  if(!live){document.getElementById('cals').textContent='erst verbinden';return}
+  document.getElementById('cals').textContent='Gegenstand ca. 40 cm vor das Auto stellen, nicht bewegen ...';calBuf=[];
+};
+function finishCal(){
+  var buf=calBuf,sx=0,sy=0,ds=[],angs=[];calBuf=null;
+  buf.forEach(function(sc){var best=null;sc.forEach(function(p){if(p.distance>100&&p.distance<1500&&(!best||p.distance<best.distance))best=p});
+    if(!best)return;
+    var cx=0,cy=0,n=0;                     // Mitte des Gegenstands: Punkte nahe am naechsten, nicht weiter als 20 Grad entfernt
+    sc.forEach(function(p){var d=Math.abs(((p.angle-best.angle+540)%360)-180);
+      if(d<=20&&p.distance>100&&p.distance<=best.distance+60){var a=p.angle*Math.PI/180;cx+=Math.cos(a);cy+=Math.sin(a);n++;}});
+    var m=((Math.atan2(cy,cx)*180/Math.PI)+360)%360;
+    angs.push(m);ds.push(best.distance);sx+=Math.cos(m*Math.PI/180);sy+=Math.sin(m*Math.PI/180);});
+  var out=document.getElementById('cals');
+  if(angs.length<10){out.textContent='kein Gegenstand gefunden (100-1500 mm)';return}
+  var m=((Math.atan2(sy,sx)*180/Math.PI)+360)%360,spread=0;
+  angs.forEach(function(a){var d=Math.abs(((a-m+540)%360)-180);spread=Math.max(spread,d)});
+  if(spread>10){out.textContent='nicht eindeutig (streut '+Math.round(spread)+'\u00b0) - nur ein Gegenstand, ruhig halten';return}
+  ds.sort(function(a,b){return a-b});
+  calF=Math.round(m);try{localStorage.setItem('calF',String(calF))}catch(e){}
+  out.textContent='Front = '+calF+'\u00b0 (Gegenstand bei '+Math.round(ds[ds.length>>1]/10)+' cm). Stimmt rechts/links? Sonst Haken setzen.';
+  if(lastScan)drawRadar(toRanges(lastScan));
+}
+drawRadar(null);
 draw();bars();ask();poll();
 </script></html>"""
 
