@@ -631,7 +631,7 @@ input[type=range]{width:100%;max-width:300px}
   <p style="margin:6px 0"><button id="cal">Front kalibrieren</button>
   <label><input type="checkbox" id="mir"> links/rechts tauschen</label> <span id="cals" class="g"></span></p>
   <canvas id="rc" width="360" height="360" style="cursor:default"></canvas>
-  <div class="g" style="font-size:12px">Das Live-Radar liest nur. Kreis = Ausschnitt des Netzes (0,75 m).
+  <div class="g" style="font-size:12px">Das Live-Radar liest nur (Karte &amp; Ortung: eigenes Panel). Kreis = Ausschnitt des Netzes (0,75 m).
   Beim Malen, Waehlen oder Speichern wird das Live-Bild eingefroren.</div>
   </div>
  </section>
@@ -663,6 +663,18 @@ input[type=range]{width:100%;max-width:300px}
   <button id="train">Trainieren</button><button id="stop">Stopp</button><br>
   <label><input type="checkbox" id="cont"> mit bisherigem Stand weitermachen (schneller)</label></p>
   <div id="st"></div><canvas id="hc" width="300" height="110" style="cursor:default"></canvas>
+  </div>
+ </section>
+
+ <section class="pn" data-id="karte">
+  <div class="ph"><span>&#8942;&#8942; Karte &amp; Ortung</span><span class="sp"></span><button class="wb" title="breiter / schmaler">&harr;</button></div>
+  <div class="pb">
+   <p style="margin:0 0 6px"><label><input type="checkbox" id="kon" checked> Karte aktiv</label>
+   <button id="kre">Neu orten</button><button id="ksv">Speichern</button><button id="kld">Laden</button><button id="kcl">Leeren</button></p>
+   <canvas id="kc" width="520" height="520" style="cursor:default"></canvas>
+   <div id="kst" style="margin-top:4px">&ndash;</div>
+   <div class="g" style="font-size:12px">L&auml;uft unabh&auml;ngig vom Lenken (eigener Thread, bekommt nur den neuesten Scan). Das Auto startet in der Karte bei (0|0), oben = Blick beim Start.
+   Nach &Auml;ndern von &bdquo;Front kalibrieren&ldquo; oder &bdquo;links/rechts tauschen&ldquo; die Karte leeren.</div>
   </div>
  </section>
 </main>
@@ -813,8 +825,9 @@ document.getElementById('wsb').onclick=function(){
     var scan=parseScan(ev.data);if(!scan||scan.length<=5)return;
     lastScan=scan;scanN++;liveStatus(scan.length+' Punkte | #'+scanN+(frozen?' | eingefroren':''));
     if(calBuf){calBuf.push(scan);if(calBuf.length>=15)finishCal();return}
+    var rg=toRanges(scan);mapSend(rg);                      // Karte bekommt jeden Scan, auch wenn das Bild eingefroren ist
     if(frozen)return;
-    var rg=toRanges(scan);drawRadar(rg);
+    drawRadar(rg);
     var now=Date.now();if(inflight||now-lastSend<200)return;
     inflight=true;lastSend=now;
     var m=mem();
@@ -918,6 +931,53 @@ document.addEventListener('visibilitychange',function(){if(document.hidden)setAr
 window.addEventListener('blur',function(){setArmed(false,'Fenster nicht aktiv')});
 window.addEventListener('beforeunload',function(){if(armed)msend(0,0)});
 
+
+// ---------------- Karte & Ortung (laeuft auf dem Server in eigenem Thread, nie im Weg des Lenkens) ----------------
+var mapPend=false,lastMapSend=0,mapSt=null,mapImg=null,mapRev=-1,mapRg=null;
+function mapSend(rg){
+  mapRg=rg;
+  if(!document.getElementById('kon').checked||mapPend||Date.now()-lastMapSend<120)return;
+  lastMapSend=Date.now();mapPend=true;
+  var x=new XMLHttpRequest();x.open('POST','/map_scan');x.timeout=2000;x.setRequestHeader('Content-Type','application/json');
+  x.onloadend=function(){mapPend=false};x.send(JSON.stringify({ranges:rg}));
+}
+function mapCmd(c){var x=new XMLHttpRequest();x.open('POST','/map_cmd');x.setRequestHeader('Content-Type','application/json');x.send(JSON.stringify({cmd:c}))}
+document.getElementById('kon').onchange=function(){mapCmd(this.checked?'on':'off')};
+document.getElementById('kre').onclick=function(){mapCmd('reloc')};
+document.getElementById('ksv').onclick=function(){mapCmd('save')};
+document.getElementById('kld').onclick=function(){if(confirm('Gespeicherte Karte laden? Die aktuelle Karte wird ersetzt.'))mapCmd('load')};
+document.getElementById('kcl').onclick=function(){if(confirm('Karte leeren und neu beginnen?'))mapCmd('clear')};
+function kdraw(){
+  var cvk=document.getElementById('kc'),k=cvk.getContext('2d');k.fillStyle='#05080b';k.fillRect(0,0,520,520);
+  var st=mapSt;if(!st)return;
+  var im=st.img,pz=st.pose,x0=-1.5,x1=1.5,y0=-1.5,y1=1.5;
+  if(im){x0=Math.min(x0,im.x0);x1=Math.max(x1,im.x0+im.w*im.res);y1=Math.max(y1,im.ytop);y0=Math.min(y0,im.ytop-im.h*im.res)}
+  if(pz){x0=Math.min(x0,pz[0]-0.6);x1=Math.max(x1,pz[0]+0.6);y0=Math.min(y0,pz[1]-0.6);y1=Math.max(y1,pz[1]+0.6)}
+  var sc=Math.min(500/(x1-x0),500/(y1-y0)),ox=260-(x0+x1)/2*sc,oy=260+(y0+y1)/2*sc;
+  function X(x){return ox+x*sc}function Y(y){return oy-y*sc}
+  if(mapImg&&im){k.imageSmoothingEnabled=false;k.drawImage(mapImg,X(im.x0),Y(im.ytop),im.w*im.res*sc,im.h*im.res*sc)}
+  if(st.trail.length>1){k.strokeStyle='#ffa657';k.lineWidth=1.5;k.beginPath();st.trail.forEach(function(p,i){i?k.lineTo(X(p[0]),Y(p[1])):k.moveTo(X(p[0]),Y(p[1]))});k.stroke()}
+  if(pz){
+    var th=pz[2]*Math.PI/180,s=Math.sin(th),c=Math.cos(th);
+    if(mapRg){k.fillStyle='#58d6ff';for(var i=0;i<360;i++){var r=mapRg[i];if(r===null)continue;var a=i*Math.PI/180,f=r*Math.cos(a),rr=r*Math.sin(a);
+      k.fillRect(X(pz[0]+f*s+rr*c)-1,Y(pz[1]+f*c-rr*s)-1,2,2)}}
+    k.save();k.translate(X(pz[0]),Y(pz[1]));k.rotate(th);
+    k.fillStyle='rgba(230,237,243,0.35)';k.fillRect(-BH*sc,-BF*sc,2*BH*sc,(BF+BB)*sc);
+    k.strokeStyle='#e6edf3';k.strokeRect(-BH*sc,-BF*sc,2*BH*sc,(BF+BB)*sc);k.fillStyle='#f85149';k.fillRect(-BH*sc,-BF*sc,2*BH*sc,3);k.restore();
+  }
+  k.strokeStyle='#8b949e';k.lineWidth=2;k.beginPath();k.moveTo(14,508);k.lineTo(14+sc,508);k.stroke();k.fillStyle='#8b949e';k.font='11px sans-serif';k.fillText('1 m',14,500);
+}
+function kpoll(){
+  var x=new XMLHttpRequest();x.open('GET','/map_state');x.timeout=1500;
+  x.onload=function(){try{mapSt=JSON.parse(x.responseText)}catch(e){return}
+    var st=mapSt;
+    if(st.img&&st.img.rev!==mapRev){mapRev=st.img.rev;var im=new Image();im.onload=function(){mapImg=im;kdraw()};im.src='/map.png?r='+mapRev}
+    document.getElementById('kst').innerHTML='<b>'+st.state+'</b>'+(st.pose?' &middot; x '+st.pose[0].toFixed(2)+' m, y '+st.pose[1].toFixed(2)+' m, '+st.pose[2].toFixed(0)+'&deg;':'')
+      +'<br><span class="g">G&uuml;te '+Math.round(st.q*100)+' % &middot; '+st.hz.toFixed(1)+' Scans/s &middot; '+st.ms.toFixed(0)+' ms pro Scan &middot; Scans '+st.n+(st.saved?' &middot; Karte gespeichert vorhanden':'')+'</span>';
+    kdraw();};
+  x.send();
+}
+setInterval(kpoll,300);
 // ---------------- Layout: Panels verschieben (am Kopf ziehen), breiter/schmaler, wird gemerkt ----------------
 (function(){
   var main=document.getElementById('pm'),KEY='lidar_layout',dragged=null;
@@ -944,19 +1004,338 @@ window.addEventListener('beforeunload',function(){if(armed)msend(0,0)});
   document.getElementById('lay0').onclick=function(){try{localStorage.removeItem(KEY)}catch(e){};location.reload()};
 })();
 // ---------------- Eingaben merken (Lenken selbst startet immer AUS) ----------------
-['wsu','mwu','mgas','mrev','n','ep','cont'].forEach(function(id){
+['wsu','mwu','mgas','mrev','n','ep','cont','kon'].forEach(function(id){
   var e=document.getElementById(id),k='f_'+id;if(!e)return;
   try{var v=localStorage.getItem(k);if(v!==null){if(e.type==='checkbox')e.checked=(v==='1');else e.value=v}}catch(_){}
   function sv(){try{localStorage.setItem(k,e.type==='checkbox'?(e.checked?'1':'0'):e.value)}catch(_){}}
   e.addEventListener('change',sv);e.addEventListener('input',sv);
 });
+mapCmd(document.getElementById('kon').checked?'on':'off');
 drawRadar(null);
 draw();bars();ask();poll();
 </script></html>"""
 
 
+
+# ----------------------------------------------------------------- Karte + Ortung (unabhaengig vom Lenken)
+MAP_PATH = os.path.join(HERE, "lidar_map.npz")
+
+
+def _png_rgb(a):
+    """(h, w, 3) uint8 -> PNG-Bytes (ohne zusaetzliche Pakete)."""
+    import struct
+    import zlib
+    h, w, _ = a.shape
+    raw = b"".join(b"\x00" + a[i].tobytes() for i in range(h))
+
+    def chunk(t, d):
+        c = struct.pack(">I", len(d)) + t + d
+        return c + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 1)) + chunk(b"IEND", b""))
+
+
+def _blur1(a):
+    p = np.pad(a, ((0, 0), (2, 2)))
+    return (p[:, :-4] + 4 * p[:, 1:-3] + 6 * p[:, 2:-2] + 4 * p[:, 3:-1] + p[:, 4:]) / 16.0
+
+
+def _blur(a):
+    return _blur1(_blur1(a).T).T
+
+
+class Mapper:
+    """Karte (Belegungsraster, 5 cm) + Ortung per Scan-Matching. Laeuft in einem eigenen Thread und
+    bekommt nur den jeweils neuesten Scan: er kann das Lenken nie bremsen, hoechstens selbst nachhinken."""
+    RES = 0.05
+    MAXR = 8.0
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.ev = threading.Event()
+        self.latest = None
+        self.on = True
+        self.cmds = []
+        self.reset()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    # ---- Zustand
+    def reset(self):
+        with self.lock:
+            n = 240
+            self.ox = self.oy = -n * self.RES / 2
+            self.H = np.zeros((n, n), np.float32)           # Treffer (0..6)
+            self.F = np.zeros((n, n), bool)                 # schon als frei gesehen
+            self.Lf = np.zeros((n, n), np.float32)          # scharfes Feld (fein)
+            self.Lc = np.zeros((n, n), np.float32)          # weiches Feld (grob / global)
+            self.pose = None
+            self.state = "wartet auf Scans"
+            self.q, self.rev, self.nscan, self.lost = 0.0, 0, 0, 0
+            self.ms, self.hz, self.ambig = 0.0, 0.0, False
+            self.trail = []
+            self._png, self._png_rev, self._png_t, self._geo = None, -1, 0.0, None
+            self._tick = []
+
+    def feed(self, ranges):
+        self.latest = ranges
+        self.ev.set()
+
+    def command(self, cmd):
+        with self.lock:
+            self.cmds.append(cmd)
+        self.ev.set()
+
+    # ---- Geometrie
+    @staticmethod
+    def _world(pf, pr, x, y, th):
+        s, c = np.sin(th), np.cos(th)
+        return x + pf * s + pr * c, y + pf * c - pr * s
+
+    def _points(self, ranges):
+        if ranges is None or len(ranges) != 360:
+            return None
+        rg = np.array([np.inf if v is None else v for v in ranges], float)
+        ok = np.isfinite(rg) & (rg > 0.12) & (rg < self.MAXR)
+        pf, pr = rg[ok] * DIR[ok, 0], rg[ok] * DIR[ok, 1]
+        keep = ~in_body(pf, pr, 0.05)
+        return pf[keep], pr[keep]
+
+    def _score(self, L, ox, oy, pf, pr, X, Y, T):
+        out = np.empty(len(X))
+        ny, nx = L.shape
+        for i in range(0, len(X), 3000):
+            sl = slice(i, i + 3000)
+            wx, wy = self._world(pf[None], pr[None], X[sl, None], Y[sl, None], T[sl, None])
+            ix = np.floor((wx - ox) / self.RES).astype(np.int32)
+            iy = np.floor((wy - oy) / self.RES).astype(np.int32)
+            inb = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
+            v = np.where(inb, L[np.clip(iy, 0, ny - 1), np.clip(ix, 0, nx - 1)], 0.0)
+            out[sl] = v.mean(1)
+        return out
+
+    def _search(self, L, ox, oy, pf, pr, p, rx, rth, sx, sth):
+        d = np.arange(-rx, rx + 1e-9, sx)
+        a = np.arange(-rth, rth + 1e-9, sth)
+        DX, DY, DT = [m.ravel() for m in np.meshgrid(d, d, a, indexing="ij")]
+        sc = self._score(L, ox, oy, pf, pr, p[0] + DX, p[1] + DY, p[2] + DT)
+        sc = sc - 0.02 * (DX ** 2 + DY ** 2) / max(rx * rx, 1e-9)         # bei Gleichstand: kleine Bewegung bevorzugen
+        k = int(np.argmax(sc))
+        return (p[0] + DX[k], p[1] + DY[k], p[2] + DT[k]), float(sc[k])
+
+    def _refine(self, maps, pf, pr, p, rx, rth):
+        Lf, Lc, ox, oy = maps
+        p, _ = self._search(Lc, ox, oy, pf, pr, p, rx, rth, 0.04, np.deg2rad(2.0))
+        p, _ = self._search(Lf, ox, oy, pf, pr, p, 0.04, np.deg2rad(2.4), 0.01, np.deg2rad(0.6))
+        return p, self._inliers(Lf, ox, oy, pf, pr, p)
+
+    def _inliers(self, L, ox, oy, pf, pr, p):
+        ny, nx = L.shape
+        wx, wy = self._world(pf, pr, p[0], p[1], p[2])
+        ix = np.floor((wx - ox) / self.RES).astype(int)
+        iy = np.floor((wy - oy) / self.RES).astype(int)
+        inb = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
+        v = np.where(inb, L[np.clip(iy, 0, ny - 1), np.clip(ix, 0, nx - 1)], 0.0)
+        return float((v > 0.25).mean())
+
+    def _reloc(self, maps, H, pf, pr):
+        """Globale Suche ueber die ganze Karte: wo muss das Auto stehen, damit der Scan passt?"""
+        Lf, Lc, ox, oy = maps
+        yy, xx = np.nonzero(H > 0.5)
+        if not len(xx):
+            return None, 0.0, False
+        x0, x1 = ox + xx.min() * self.RES - 0.3, ox + (xx.max() + 1) * self.RES + 0.3
+        y0, y1 = oy + yy.min() * self.RES - 0.3, oy + (yy.max() + 1) * self.RES + 0.3
+        gx, gy = np.arange(x0, x1, 0.20), np.arange(y0, y1, 0.20)
+        ga = np.deg2rad(np.arange(0, 360, 4))
+        GX, GY, GA = [m.ravel() for m in np.meshgrid(gx, gy, ga, indexing="ij")]
+        sub = slice(None, None, 3)
+        sc = self._score(Lc, ox, oy, pf[sub], pr[sub], GX, GY, GA)
+        order = np.argsort(-sc)[:400]
+        cands = []
+        for k in order:                                           # beste Kandidaten, nicht alle nebeneinander
+            if all(np.hypot(GX[k] - c[0], GY[k] - c[1]) > 0.35 or abs(wrap(np.rad2deg(GA[k] - c[2]))) > 25 for c in cands):
+                cands.append((GX[k], GY[k], GA[k]))
+            if len(cands) >= 5:
+                break
+        res = []
+        for c in cands:
+            p, q = self._refine(maps, pf, pr, c, 0.25, np.deg2rad(8))
+            res.append((q, p))
+        res.sort(key=lambda t: -t[0])
+        if not res:
+            return None, 0.0, False
+        amb = len(res) > 1 and res[1][0] > res[0][0] - 0.05 and (
+            np.hypot(res[0][1][0] - res[1][1][0], res[0][1][1] - res[1][1][1]) > 0.3)
+        return res[0][1], res[0][0], bool(amb)
+
+    # ---- Karte fuehren
+    def _grow(self, ix, iy):
+        ny, nx = self.H.shape
+        l = max(0, 12 - int(ix.min()))
+        r = max(0, int(ix.max()) - (nx - 13))
+        d = max(0, 12 - int(iy.min()))
+        u = max(0, int(iy.max()) - (ny - 13))
+        if not (l or r or d or u):
+            return
+        l, r, d, u = [(v + 60) if v else 0 for v in (l, r, d, u)]
+        pad = ((d, u), (l, r))
+        self.H, self.F = np.pad(self.H, pad), np.pad(self.F, pad)
+        self.Lf, self.Lc = np.pad(self.Lf, pad), np.pad(self.Lc, pad)
+        self.ox -= l * self.RES
+        self.oy -= d * self.RES
+
+    def _update(self, pf, pr, p):
+        d = np.hypot(pf, pr)
+        wx, wy = self._world(pf, pr, p[0], p[1], p[2])
+        t = np.arange(0.15, self.MAXR, self.RES)
+        m = t[None, :] < (d - 0.06)[:, None]
+        fx, fy = self._world((pf / d)[:, None] * t[None], (pr / d)[:, None] * t[None], p[0], p[1], p[2])
+        fx, fy = fx[m], fy[m]
+        with self.lock:
+            ax, ay = np.concatenate([wx, fx]), np.concatenate([wy, fy])
+            self._grow(np.floor((ax - self.ox) / self.RES).astype(int), np.floor((ay - self.oy) / self.RES).astype(int))
+            ix, iy = np.floor((wx - self.ox) / self.RES).astype(int), np.floor((wy - self.oy) / self.RES).astype(int)
+            jx, jy = np.floor((fx - self.ox) / self.RES).astype(int), np.floor((fy - self.oy) / self.RES).astype(int)
+            self.H[jy, jx] = np.maximum(self.H[jy, jx] - 0.12, 0)
+            self.F[jy, jx] = True
+            self.H[iy, ix] = np.minimum(self.H[iy, ix] + 1.0, 6.0)
+            ny, nx = self.H.shape
+            cx, cy = np.concatenate([ix, jx]), np.concatenate([iy, jy])
+            r0, r1 = max(cy.min() - 8, 0), min(cy.max() + 9, ny)
+            c0, c1 = max(cx.min() - 8, 0), min(cx.max() + 9, nx)
+            e0, e1, f0, f1 = max(r0 - 6, 0), min(r1 + 6, ny), max(c0 - 6, 0), min(c1 + 6, nx)
+            occ = np.clip(self.H[e0:e1, f0:f1], 0, 3) / 3.0
+            b1 = _blur(occ)
+            b3 = _blur(_blur(b1))
+            sl = (slice(r0 - e0, r1 - e0), slice(c0 - f0, c1 - f0))
+            self.Lf[r0:r1, c0:c1] = np.clip(b1 * 2.5, 0, 1)[sl]
+            self.Lc[r0:r1, c0:c1] = np.clip(b3 * 4.0, 0, 1)[sl]
+            self.rev += 1
+
+    def _rebuild(self):
+        occ = np.clip(self.H, 0, 3) / 3.0
+        b1 = _blur(occ)
+        self.Lf = np.clip(b1 * 2.5, 0, 1).astype(np.float32)
+        self.Lc = np.clip(_blur(_blur(b1)) * 4.0, 0, 1).astype(np.float32)
+
+    # ---- Befehle
+    def _do(self, cmd):
+        if cmd == "clear":
+            self.reset()
+        elif cmd == "reloc":
+            self.pose, self.state, self.lost = None, "ortet neu ...", 0
+        elif cmd == "on":
+            self.on = True
+        elif cmd == "off":
+            self.on, self.state = False, "Karte pausiert"
+        elif cmd == "save":
+            with self.lock:
+                if os.path.exists(MAP_PATH):
+                    os.replace(MAP_PATH, MAP_PATH.replace(".npz", "_alt.npz"))
+                np.savez_compressed(MAP_PATH, H=np.round(self.H * 40).astype(np.uint8), F=self.F,
+                                    meta=np.array([self.ox, self.oy, self.RES]))
+                self.state = "Karte gespeichert"
+        elif cmd == "load":
+            if not os.path.exists(MAP_PATH):
+                self.state = "keine gespeicherte Karte da"
+                return
+            d = np.load(MAP_PATH)
+            with self.lock:
+                self.H, self.F = d["H"].astype(np.float32) / 40.0, d["F"].astype(bool)
+                self.ox, self.oy = float(d["meta"][0]), float(d["meta"][1])
+                self._rebuild()
+                self.pose, self.trail, self.lost = None, [], 0
+                self.rev += 1
+                self.state = "Karte geladen - Position wird gesucht"
+
+    # ---- Hauptschleife
+    def _loop(self):
+        while True:
+            self.ev.wait()
+            self.ev.clear()
+            try:
+                while True:
+                    with self.lock:
+                        cmd = self.cmds.pop(0) if self.cmds else None
+                    if cmd is None:
+                        break
+                    self._do(cmd)
+                rg, self.latest = self.latest, None
+                if rg is not None and self.on:
+                    t0 = time.time()
+                    self.process(rg)
+                    dt = time.time() - t0
+                    self.ms = 0.8 * self.ms + 0.2 * dt * 1000
+                    self._tick = [t for t in self._tick if t > t0 - 3.0] + [t0]
+                    self.hz = len(self._tick) / 3.0
+            except Exception as e:                              # noqa: BLE001
+                self.state = f"Fehler: {e}"
+
+    def process(self, ranges):
+        pts = self._points(ranges)
+        if pts is None or len(pts[0]) < 30:
+            self.state = "zu wenige Punkte"
+            return
+        pf, pr = pts
+        self.nscan += 1
+        with self.lock:
+            H, maps = self.H, (self.Lf, self.Lc, self.ox, self.oy)
+        if self.pose is None:
+            if not (H > 0.5).any():                             # leere Karte: hier beginnt sie
+                self.pose = (0.0, 0.0, 0.0)
+                self._update(pf, pr, self.pose)
+                self.q, self.state = 1.0, "Karte beginnt"
+                return
+            self.state = "ortet ..."
+            p, q, amb = self._reloc(maps, H, pf, pr)
+            self.ambig = amb
+            if p is not None and q >= 0.5 and not amb:
+                self.pose, self.q, self.lost, self.state = p, q, 0, "geortet"
+            else:
+                self.q = q
+                self.state = "Position unklar - Auto bewegen" if amb else "Position nicht gefunden"
+            return
+        p, q = self._refine(maps, pf, pr, self.pose, 0.20, np.deg2rad(12))
+        self.q = q
+        if q < 0.25:
+            self.lost += 1
+            self.state = "unsicher"
+            if self.lost >= 3:
+                self.pose = None                                # naechster Scan: globale Suche
+            return
+        self.lost, self.pose = 0, p
+        if self.state in ("unsicher", "geortet", "Karte beginnt", "ortet ...") or self.state.startswith("Position"):
+            self.state = "folgt"
+        if q >= 0.35:
+            self._update(pf, pr, p)
+        if not self.trail or np.hypot(p[0] - self.trail[-1][0], p[1] - self.trail[-1][1]) > 0.05:
+            self.trail = (self.trail + [(float(p[0]), float(p[1]))])[-500:]
+
+    # ---- Ausgabe
+    def snapshot(self):
+        with self.lock:
+            known = (self.H > 0.3) | self.F
+            geo = None
+            if known.any() and self.rev != self._png_rev and time.time() - self._png_t > 0.4:
+                yy, xx = np.nonzero(known)
+                r0, r1, c0, c1 = max(yy.min() - 10, 0), min(yy.max() + 11, known.shape[0]), max(xx.min() - 10, 0), min(xx.max() + 11, known.shape[1])
+                i = np.clip(self.H[r0:r1, c0:c1] / 3.0, 0, 1)[..., None]
+                fr = self.F[r0:r1, c0:c1][..., None]
+                rgb = np.where(fr, np.array([22, 32, 28]), np.array([6, 9, 12])) * (1 - i) + np.array([63, 185, 80]) * i
+                self._png = _png_rgb(np.flipud(rgb).astype(np.uint8))
+                self._geo = {"x0": self.ox + c0 * self.RES, "ytop": self.oy + r1 * self.RES, "w": int(c1 - c0), "h": int(r1 - r0), "res": self.RES}
+                self._png_rev, self._png_t = self.rev, time.time()
+            return {"state": self.state, "pose": None if self.pose is None else [float(self.pose[0]), float(self.pose[1]), float(np.rad2deg(self.pose[2]))],
+                    "q": self.q, "ms": self.ms, "hz": self.hz, "n": self.nscan, "ambig": self.ambig, "on": self.on,
+                    "img": None if self._png is None else dict(self._geo, rev=self._png_rev),
+                    "trail": [(round(a, 2), round(b, 2)) for a, b in self.trail[-300:]], "saved": os.path.exists(MAP_PATH)}
+
+    def png(self):
+        return self._png
+
+
 # ----------------------------------------------------------------- Server
-def make_handler(engine, trainer, own):
+def make_handler(engine, trainer, own, mapper):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -972,6 +1351,19 @@ def make_handler(engine, trainer, own):
         def do_GET(self):
             if self.path == "/":
                 self._send(PAGE.replace("__NF__", str(NF)).replace("__BF__", str(BODY_F)).replace("__BB__", str(BODY_B)).replace("__BH__", str(BODY_H)), ctype="text/html")
+            elif self.path == "/map_state":
+                self._send(mapper.snapshot())
+            elif self.path.startswith("/map.png"):
+                body = mapper.png()
+                if body is None:
+                    self._send({"error": "noch keine Karte"}, 404)
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(body)
             elif self.path == "/status":
                 s = trainer.snapshot()
                 s["model"] = engine.model is not None
@@ -1009,6 +1401,14 @@ def make_handler(engine, trainer, own):
                     out = self._predict(img, float(d.get("goal", 0)), int(d.get("rev", 0)), int(d.get("avoid", 0)))
                     out["img"] = img.flatten().tolist()
                     self._send(out)
+                elif self.path == "/map_scan":                   # Scan fuer die Karte: wird nur abgelegt, nie gewartet
+                    mapper.feed(d.get("ranges"))
+                    self._send({"ok": True})
+                elif self.path == "/map_cmd":
+                    if d.get("cmd") not in ("clear", "reloc", "save", "load", "on", "off"):
+                        raise ValueError("unbekannter Befehl")
+                    mapper.command(d["cmd"])
+                    self._send({"ok": True})
                 elif self.path == "/scene":
                     img = render(random_scene(np.random.default_rng()))
                     self._send({"img": img.flatten().tolist()})
@@ -1052,7 +1452,7 @@ def main():
     load_params()
     engine, own = Engine(), Own()
     trainer = Trainer(engine, own)
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(engine, trainer, own))
+    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(engine, trainer, own, Mapper()))
     url = f"http://127.0.0.1:{a.port}/"
     print("Lidar-Lenkung:", url, "(Strg+C beendet)")
     if not a.no_browser:
