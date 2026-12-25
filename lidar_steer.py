@@ -4,7 +4,7 @@ lidar_steer.py - kleines Lenk-Netz fuer das RC-Car (nur Lenkung, erste Stufe)
 
 Das Netz sieht einen kleinen Ausschnitt um den LIDAR (1,5 m Durchmesser, oben = vorn,
 64x64 Pixel) und eine Zielrichtung (Winkel zum naechsten Wegpunkt).
-Das Auto sitzt so im Bild: Lidar in der Mitte, vorn 15 cm, hinten 45 cm, seitlich je 15 cm.
+Das Auto sitzt so im Bild: Lidar in der Mitte, vorn 20 cm, hinten 27 cm, seitlich je 15 cm.
 
 Kanal 1 = Lidar-Punkte, Kanal 2 = Strahl in Zielrichtung.
 Ausgabe = 39 Klassen: Lenkrichtung -90..90 Grad in 5-Grad-Schritten (0 = geradeaus),
@@ -39,7 +39,7 @@ R = 0.75                    # Radius des Ausschnitts in Metern (1,5 m Durchmesse
 M = 2 * R / S               # Meter pro Pixel
 
 # Auto relativ zum Lidar (Meter)
-BODY_F, BODY_B, BODY_H = 0.15, 0.45, 0.15
+BODY_F, BODY_B, BODY_H = 0.20, 0.27, 0.15            # gemessen: Front 20 cm, Heck 27 cm, seitlich 15 cm
 MARGIN_B = 0.20                                    # Sicherheitsraum nach hinten
 DEFAULTS = {"margin_f": 0.30, "half_w": 0.20, "w_clear": 0.0}   # Lehrer: Raum vorn, halbe Korridorbreite, Abstandswunsch (Grad)
 PARAMS = dict(DEFAULTS)
@@ -534,7 +534,7 @@ input[type=range]{width:300px}
  </div>
 </main>
 <script>
-var S=64,SC=8,NF=__NF__,NB=NF+2,BACK=NF,STOP=NF+1,PX=512/1.5;
+var BF=__BF__,BB=__BB__,BH=__BH__,S=64,SC=8,NF=__NF__,NB=NF+2,BACK=NF,STOP=NF+1,PX=512/1.5;
 var img=new Uint8Array(S*S),goal=0,pred=null,tmr=null,mode='P',chosen=null;
 var cv=document.getElementById('cv'),c=cv.getContext('2d');
 function fa(k){return -90+5*k}
@@ -545,9 +545,9 @@ function draw(){
   c.fillStyle='#3fb950';
   for(var y=0;y<S;y++)for(var x=0;x<S;x++)if(img[y*S+x])c.fillRect(x*SC,y*SC,SC,SC);
   // Auto: Lidar in der Mitte, vorn 15, hinten 45, seitlich 15 cm
-  c.fillStyle='rgba(230,237,243,0.22)';c.fillRect(256-0.15*PX,256-0.15*PX,0.30*PX,0.60*PX);
-  c.strokeStyle='#e6edf3';c.lineWidth=1.5;c.strokeRect(256-0.15*PX,256-0.15*PX,0.30*PX,0.60*PX);
-  c.fillStyle='#f85149';c.fillRect(256-0.15*PX,256-0.15*PX,0.30*PX,5);
+  c.fillStyle='rgba(230,237,243,0.22)';c.fillRect(256-BH*PX,256-BF*PX,2*BH*PX,(BF+BB)*PX);
+  c.strokeStyle='#e6edf3';c.lineWidth=1.5;c.strokeRect(256-BH*PX,256-BF*PX,2*BH*PX,(BF+BB)*PX);
+  c.fillStyle='#f85149';c.fillRect(256-BH*PX,256-BF*PX,2*BH*PX,5);
   function arrow(a,col,len,w,dash){var r=a*Math.PI/180,x=256+Math.sin(r)*len,y=256-Math.cos(r)*len;
     c.strokeStyle=col;c.lineWidth=w;c.setLineDash(dash||[]);c.beginPath();c.moveTo(256,256);c.lineTo(x,y);c.stroke();c.setLineDash([]);
     c.beginPath();c.arc(x,y,4,0,7);c.fillStyle=col;c.fill();}
@@ -655,9 +655,9 @@ function toRanges(scan){            // Radar (mm, Winkel links herum) -> 360 Wer
 function drawRadar(rg){
   var SCR=72,cx=180,cy=180;RC.fillStyle='#05080b';RC.fillRect(0,0,360,360);
   RC.strokeStyle='#14202b';RC.lineWidth=1;[0.5,1,1.5,2,2.5].forEach(function(m){RC.beginPath();RC.arc(cx,cy,m*SCR,0,7);RC.stroke();});
-  RC.fillStyle='rgba(230,237,243,0.22)';RC.fillRect(cx-0.15*SCR,cy-0.15*SCR,0.30*SCR,0.60*SCR);
-  RC.strokeStyle='#e6edf3';RC.strokeRect(cx-0.15*SCR,cy-0.15*SCR,0.30*SCR,0.60*SCR);
-  RC.fillStyle='#f85149';RC.fillRect(cx-0.15*SCR,cy-0.15*SCR,0.30*SCR,3);
+  RC.fillStyle='rgba(230,237,243,0.22)';RC.fillRect(cx-BH*SCR,cy-BF*SCR,2*BH*SCR,(BF+BB)*SCR);
+  RC.strokeStyle='#e6edf3';RC.strokeRect(cx-BH*SCR,cy-BF*SCR,2*BH*SCR,(BF+BB)*SCR);
+  RC.fillStyle='#f85149';RC.fillRect(cx-BH*SCR,cy-BF*SCR,2*BH*SCR,3);
   RC.fillStyle='#3fb950';
   if(rg)for(var i=0;i<360;i++){if(rg[i]===null)continue;var a=i*Math.PI/180;
     RC.fillRect(cx+rg[i]*Math.sin(a)*SCR-1,cy-rg[i]*Math.cos(a)*SCR-1,3,3);}
@@ -731,7 +731,7 @@ def make_handler(engine, trainer, own):
 
         def do_GET(self):
             if self.path == "/":
-                self._send(PAGE.replace("__NF__", str(NF)), ctype="text/html")
+                self._send(PAGE.replace("__NF__", str(NF)).replace("__BF__", str(BODY_F)).replace("__BB__", str(BODY_B)).replace("__BH__", str(BODY_H)), ctype="text/html")
             elif self.path == "/status":
                 s = trainer.snapshot()
                 s["model"] = engine.model is not None
