@@ -8,10 +8,10 @@ Das Auto sitzt so im Bild: Lidar in der Mitte, vorn 20 cm, hinten 27 cm, seitlic
 
 Kanal 1 = Lidar-Punkte, Kanal 2 = Strahl in Zielrichtung.
 Ausgabe = 39 Klassen: Lenkrichtung -90..90 Grad in 5-Grad-Schritten (0 = geradeaus),
-         dazu "zurueck" und "Stopp".
+         dazu "Stopp" (die Klasse "zurueck" bleibt ungenutzt).
 
 Lehrer (nur zum Beschriften): von allen freien Richtungen die, die der Zielrichtung am
-naechsten ist. Keine freie Richtung vorwaerts: zurueck, wenn hinten frei, sonst Stopp.
+naechsten ist. Keine freie Richtung vorwaerts: Stopp.
 Der Lehrer arbeitet NUR auf dem Bild, also auch auf gemalten oder echten Bildern.
 
 Start:   python3 lidar_steer.py            (Browser oeffnet sich, 127.0.0.1:8778)
@@ -199,7 +199,7 @@ def teacher_class(free, goal, p=None):
         cost = np.abs(wrap(FWD - goal)).astype(float) + p["w_clear"] * soft
         cost[~ff] = np.inf
         return int(np.argmin(cost))
-    return BACK if fb else STOP
+    return STOP                                   # nur Stopp - Rueckwaerts gibt es vorerst nicht
 
 
 def class_free(free, k):
@@ -312,6 +312,7 @@ class Own:
             try:
                 d = np.load(OWN_PATH)
                 self.X, self.Y = d["X"], d["Y"]
+                self.Y[self.Y == BACK] = STOP                    # alte zurueck-Beispiele zaehlen jetzt als Stopp
             except Exception:
                 pass
 
@@ -357,7 +358,9 @@ class Engine:
             self.meta = {}
 
     def probs(self, img, goal):
-        return self.model.predict(stack(img, goal)[None], verbose=0)[0]
+        p = self.model.predict(stack(img, goal)[None], verbose=0)[0].astype(float)
+        p[BACK] = 0.0                                    # Rueckwaerts wird nie gewaehlt
+        return p / max(p.sum(), 1e-9)
 
 
 def evaluate(model, X, Y):
@@ -513,7 +516,7 @@ input[type=range]{width:300px}
   <p>Zielrichtung: <b id="gv">0</b>&deg;<br><input id="goal" type="range" min="-180" max="180" value="0"></p>
   <p id="res" style="font-size:16px"></p>
   <p>Richtig ist: <button id="cT" class="on">Lehrer</button><button id="cN">Netz</button>
-     Eigene Eingabe: <button id="mD">Richtung zeigen</button><button id="cB">zur&uuml;ck</button><button id="cS">Stopp</button> <span id="ch" class="y"></span></p>
+     Eigene Eingabe: <button id="mD">Richtung zeigen</button><button id="cS">Stopp</button> <span id="ch" class="y"></span></p>
   <button id="save">Als Beispiel speichern</button><button id="undo">R&uuml;ckg&auml;ngig</button>
   <div class="g" style="font-size:12px;margin-top:2px">Die Auswahl oben z&auml;hlt erst nach &bdquo;Speichern&ldquo;.</div>
   <div id="own" class="g" style="margin-top:4px"></div>
@@ -524,8 +527,23 @@ input[type=range]{width:300px}
   <p style="margin:6px 0"><button id="cal">Front kalibrieren</button>
   <label><input type="checkbox" id="mir"> links/rechts tauschen</label> <span id="cals" class="g"></span></p>
   <canvas id="rc" width="360" height="360" style="cursor:default"></canvas>
-  <div class="g" style="font-size:12px">Nur lesen &ndash; es werden keine Befehle ans Auto geschickt. Kreis = Ausschnitt des Netzes (0,75 m).
+  <div class="g" style="font-size:12px">Das Live-Radar liest nur. Kreis = Ausschnitt des Netzes (0,75 m).
   Beim Malen, Waehlen oder Speichern wird das Live-Bild eingefroren.</div>
+  <hr style="border-color:#1f2a36">
+  <div><b>Auto lenken</b> <span id="mst" class="g">nicht verbunden</span></div>
+  <p style="margin:6px 0"><input id="mwu" value="ws://172.20.10.2/ws" style="width:210px">
+  <button id="mwb">Verbinden</button></p>
+  <p style="margin:6px 0"><button id="mgo" disabled>Lenken: AUS</button>
+  <button id="mnot" style="border-color:#f85149;color:#f85149">NOT-AUS (Leertaste)</button></p>
+  <div style="font-size:13px;line-height:2">
+   Lenkung links <input id="ml" type="number" value="-160" style="width:56px"> rechts <input id="mr" type="number" value="160" style="width:56px">
+   bei Winkel <input id="mang" type="number" value="50" min="10" max="90" style="width:46px">&deg;<br>
+   Mitte-Versatz <input id="moff" type="number" value="0" style="width:46px">
+   Gl&auml;ttung <input id="msm" type="number" value="0.5" min="0" max="0.9" step="0.1" style="width:46px">
+   Gas vorw&auml;rts <input id="mgas" type="number" value="0" min="0" max="100" style="width:46px"> (0 = nur lenken)</div>
+  <div id="mout" style="margin-top:4px">Sendet: nichts</div>
+  <div class="g" style="font-size:12px">Es wird nur gesendet, solange &bdquo;Lenken: AN&ldquo; steht. Das Netz lenkt, Gas gibt es nur, wenn die Richtung frei ist und das Netz nicht Stopp sagt.
+  Anfassen, Malen, Einfrieren oder Wegklicken schaltet das Lenken sofort aus. Nicht gleichzeitig mit dem Handy steuern.</div>
   <hr style="border-color:#1f2a36">
   <p>Szenen <input id="n" type="number" value="5000" style="width:70px"> Epochen <input id="ep" type="number" value="8" style="width:50px">
   <button id="train">Trainieren</button><button id="stop">Stopp</button><br>
@@ -544,7 +562,7 @@ function draw(){
   c.beginPath();c.arc(256,256,0.45*PX,0,7);c.stroke();
   c.fillStyle='#3fb950';
   for(var y=0;y<S;y++)for(var x=0;x<S;x++)if(img[y*S+x])c.fillRect(x*SC,y*SC,SC,SC);
-  // Auto: Lidar in der Mitte, vorn 15, hinten 45, seitlich 15 cm
+  // Auto: Lidar in der Mitte; Masse kommen aus Python (BODY_F/B/H)
   c.fillStyle='rgba(230,237,243,0.22)';c.fillRect(256-BH*PX,256-BF*PX,2*BH*PX,(BF+BB)*PX);
   c.strokeStyle='#e6edf3';c.lineWidth=1.5;c.strokeRect(256-BH*PX,256-BF*PX,2*BH*PX,(BF+BB)*PX);
   c.fillStyle='#f85149';c.fillRect(256-BH*PX,256-BF*PX,2*BH*PX,5);
@@ -561,7 +579,7 @@ function draw(){
 function bars(){
   var b=document.getElementById('bars'),l=document.getElementById('lbl');
   if(!b.children.length){for(var k=0;k<NB;k++){b.appendChild(document.createElement('div'));var s=document.createElement('span');
-    s.textContent=k<NF?((k%6==0)?fa(k):''):(k==BACK?'zur':'stop');l.appendChild(s);}}
+    s.textContent=k<NF?((k%6==0)?fa(k):''):(k==STOP?'stop':'');l.appendChild(s);}}
   var mx=pred?Math.max.apply(null,pred.probs):0;
   for(var k=0;k<NB;k++){var d=b.children[k];d.style.height=(pred?pred.probs[k]*70:0)+'px';d.className=(pred&&pred.probs[k]==mx)?'top':'';}
 }
@@ -610,7 +628,6 @@ document.getElementById('clr').onclick=function(){freeze();img.fill(0);setChosen
 document.getElementById('rnd').onclick=function(){freeze();post('/scene',{},function(r){img=Uint8Array.from(r.img);setChosen(null);ask()})};
 document.getElementById('cT').onclick=function(){setMode('P');setChosen(null)};
 document.getElementById('cN').onclick=function(){if(pred&&pred.kind&&!pred.noModel){setMode('P');setChosen({kind:pred.kind,angle:pred.angle},'N')}};
-document.getElementById('cB').onclick=function(){setMode('P');setChosen({kind:'zurueck'},'E')};
 document.getElementById('cS').onclick=function(){setMode('P');setChosen({kind:'stopp'},'E')};
 document.getElementById('save').onclick=function(){freeze();
   var ch=chosen||{kind:pred.teacher_kind,angle:pred.teacher,src:'L'};
@@ -663,7 +680,7 @@ function drawRadar(rg){
     RC.fillRect(cx+rg[i]*Math.sin(a)*SCR-1,cy-rg[i]*Math.cos(a)*SCR-1,3,3);}
   RC.strokeStyle='#58a6ff';RC.lineWidth=1.5;RC.beginPath();RC.arc(cx,cy,0.75*SCR,0,7);RC.stroke();RC.lineWidth=1;
 }
-function setFrozen(f){frozen=f;var b=document.getElementById('frz');b.textContent=f?'Live fortsetzen':'Einfrieren';b.className=f?'on':'';}
+function setFrozen(f){frozen=f;if(f&&typeof setArmed==='function'&&armed)setArmed(false,'Live-Bild eingefroren');var b=document.getElementById('frz');b.textContent=f?'Live fortsetzen':'Einfrieren';b.className=f?'on':'';}
 function freeze(){if(live&&!frozen)setFrozen(true)}
 function liveStatus(t){document.getElementById('lst').textContent=t}
 document.getElementById('wsb').onclick=function(){
@@ -682,7 +699,8 @@ document.getElementById('wsb').onclick=function(){
     var now=Date.now();if(inflight||now-lastSend<200)return;
     inflight=true;lastSend=now;
     post('/scan',{ranges:rg,goal:goal},function(r){inflight=false;if(frozen||r.img===undefined)return;
-      img=Uint8Array.from(r.img);setChosen(null);applyPred(r);});
+      img=Uint8Array.from(r.img);setChosen(null);applyPred(r);
+      netCmd=r.error?null:{kind:r.kind,angle:r.angle,free:r.free,time:Date.now()};});
   };
 };
 document.getElementById('frz').onclick=function(){setFrozen(!frozen)};
@@ -710,6 +728,55 @@ function finishCal(){
   out.textContent='Front = '+calF+'\u00b0 (Gegenstand bei '+Math.round(ds[ds.length>>1]/10)+' cm). Stimmt rechts/links? Sonst Haken setzen.';
   if(lastScan)drawRadar(toRanges(lastScan));
 }
+
+// ---------------- Auto lenken (sendet nur bei "Lenken: AN") ----------------
+var mws=null,armed=false,netCmd=null,smS=0,MID=['ml','mr','mang','moff','msm'];
+function mnum(id,d){var v=parseFloat(document.getElementById(id).value);return isFinite(v)?v:d}
+function mclamp(v,a,b){return Math.max(a,Math.min(b,v))}
+try{MID.forEach(function(i){var v=localStorage.getItem('m_'+i);if(v!==null)document.getElementById(i).value=v});}catch(e){}
+MID.forEach(function(i){document.getElementById(i).onchange=function(){try{localStorage.setItem('m_'+i,this.value)}catch(e){}}});
+function mstat(t){document.getElementById('mst').textContent=t}
+function msend(t,s){if(mws&&mws.readyState===1)mws.send(JSON.stringify({throttle:t,servoPosition:s}))}
+function setArmed(on,why){
+  var was=armed;armed=on&&!!mws&&mws.readyState===1&&live&&!frozen;
+  if(on&&!armed){document.getElementById('mout').textContent='Lenken nicht moeglich: '+(!mws?'Auto-Verbindung fehlt':(!live?'Live-Radar nicht verbunden':'Live-Bild eingefroren'));}
+  if(was&&!armed){msend(0,0);document.getElementById('mout').textContent='Lenken AUS'+(why?' ('+why+')':'')+' - 0/0 gesendet';}
+  smS=0;var b=document.getElementById('mgo');b.textContent=armed?'Lenken: AN':'Lenken: AUS';b.className=armed?'on':'';
+}
+function mtick(){
+  if(!armed)return;
+  if(!live||frozen||!mws||mws.readyState!==1){setArmed(false,'Radar/Auto getrennt');return}
+  var t=0,target=0,txt;
+  if(!netCmd||Date.now()-netCmd.time>700){txt='kein frisches Netz-Ergebnis - Stopp';}
+  else if(netCmd.kind!=='vor'){txt='Netz sagt Stopp';}
+  else{
+    var L=mnum('ml',-160),R=mnum('mr',160),A=mclamp(mnum('mang',50),10,90),f=mclamp(netCmd.angle/A,-1,1);
+    target=(f>=0?f*R:-f*L)+mnum('moff',0);
+    var g=mclamp(mnum('mgas',0),0,100);
+    t=(netCmd.free&&g>0)?g:0;
+    txt='Netz '+netCmd.angle+'\u00b0'+(g>0&&!t?' | Richtung nicht frei - kein Gas':'');
+  }
+  var a=mclamp(mnum('msm',0.5),0,0.9);smS=a*smS+(1-a)*target;
+  var s=Math.round(mclamp(smS,-255,255));
+  msend(t,s);
+  document.getElementById('mout').textContent='Sendet: Gas '+t+' | Lenkung '+s+'  ('+txt+')';
+}
+setInterval(mtick,100);
+document.getElementById('mwb').onclick=function(){
+  if(mws){mws.close();return}
+  var url=document.getElementById('mwu').value;mstat('verbinde ...');
+  try{mws=new WebSocket(url)}catch(e){mstat('Adresse ungueltig');mws=null;return}
+  mws.onopen=function(){document.getElementById('mwb').textContent='Trennen';document.getElementById('mgo').disabled=false;mstat('verbunden - es wird noch nichts gesendet')};
+  mws.onclose=function(){armed=false;mws=null;setArmed(false);document.getElementById('mwb').textContent='Verbinden';document.getElementById('mgo').disabled=true;mstat('getrennt')};
+  mws.onerror=function(){mstat('Fehler - Adresse/Netz pruefen')};
+};
+document.getElementById('mgo').onclick=function(){setArmed(!armed,'von dir')};
+function notaus(){var w=armed;armed=false;setArmed(false);msend(0,0);msend(0,0);document.getElementById('mout').textContent='NOT-AUS - 0/0 gesendet';var b=document.getElementById('mgo');b.textContent='Lenken: AUS';b.className=''}
+document.getElementById('mnot').onclick=notaus;
+document.addEventListener('keydown',function(e){if(e.key===' '&&e.target.tagName!=='INPUT'){e.preventDefault();notaus()}});
+document.addEventListener('visibilitychange',function(){if(document.hidden)setArmed(false,'Fenster verdeckt')});
+window.addEventListener('blur',function(){setArmed(false,'Fenster nicht aktiv')});
+window.addEventListener('beforeunload',function(){if(armed)msend(0,0)});
 drawRadar(null);
 draw();bars();ask();poll();
 </script></html>"""
@@ -778,9 +845,7 @@ def make_handler(engine, trainer, own):
                     kind = d.get("kind")
                     if kind == "vor":
                         k = int(round((max(-90.0, min(90.0, float(d["angle"]))) + 90) / 5))
-                    elif kind == "zurueck":
-                        k = BACK
-                    elif kind == "stopp":
+                    elif kind in ("zurueck", "stopp"):
                         k = STOP
                     else:
                         raise ValueError("unbekannte Richtung")
