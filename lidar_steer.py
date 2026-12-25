@@ -6,7 +6,9 @@ Das Netz sieht einen kleinen Ausschnitt um den LIDAR (1,5 m Durchmesser, oben = 
 64x64 Pixel) und eine Zielrichtung (Winkel zum naechsten Wegpunkt).
 Das Auto sitzt so im Bild: Lidar in der Mitte, vorn 20 cm, hinten 27 cm, seitlich je 11 cm.
 
-Kanal 1 = Lidar-Punkte, Kanal 2 = Strahl in Zielrichtung.
+Eingabe = 5 Kanaele: Lidar-Punkte, Strahl in Zielrichtung und ein kleiner Merkzettel:
+         'faehrt gerade rueckwaerts' und 'diese Seite hat eben nicht geklappt' (links/rechts).
+         Der Merkzettel wird im Live-Betrieb automatisch gefuehrt (Seite vergisst sich nach ca. 5 s Vorwaertsfahrt).
 Ausgabe = 41 Klassen: Lenkrichtung -90..90 Grad in 5-Grad-Schritten (0 = geradeaus), "Stopp"
          und "zurueck mit Gegenlenken" (Front schwenkt nach links / nach rechts). Eine Klasse
          ist unbenutzt (aus Kompatibilitaet mit frueheren Beispielen).
@@ -177,8 +179,16 @@ def goal_channel(goal):
     return ch
 
 
-def stack(img, goal):
-    return np.stack([img, goal_channel(goal)], -1)
+def stack(img, goal, rev=0, avoid=0):
+    """Netz-Eingabe: Kanal 0 Lidar, 1 Ziel, 2 'faehrt gerade rueckwaerts', 3/4 'diese Seite hat nicht geklappt' (links/rechts)."""
+    m = np.zeros((S, S, 3), np.uint8)
+    m[..., 0], m[..., 1], m[..., 2] = int(bool(rev)), int(avoid < 0), int(avoid > 0)
+    return np.concatenate([np.stack([img, goal_channel(goal)], -1), m], -1)
+
+
+def mem_of(x):
+    """(rueckwaerts, vermeiden -1/0/1) aus einer gespeicherten Eingabe."""
+    return int(x[0, 0, 2] > 0), (-1 if x[0, 0, 3] else (1 if x[0, 0, 4] else 0))
 
 
 # ----------------------------------------------------------------- Lehrer
@@ -232,15 +242,24 @@ def free_sets(img, p=None):
     return ~nb[:NF], bool(~nb[NF]), wide[:NF], side_room(f, r)
 
 
-def teacher_class(free, goal, p=None):
+def teacher_class(free, goal, p=None, rev=0, avoid=0):
+    """rev: faehrt gerade rueckwaerts (dann erst vorwaerts, wenn vorn mit mehr Reserve frei ist).
+    avoid: -1/+1 = diese Seite hat eben nicht geklappt (Richtungen dorthin kosten 90 Grad extra, Rueckwaertsschwenk zur anderen Seite)."""
     p = p or PARAMS
     ff, fb, soft, side = free
-    if ff.any():
+    ok = ff & ~soft if (rev and fb) else ff                # Hysterese: beim Zurueckfahren muss vorn mehr Platz sein
+    if ok.any():
         cost = np.abs(wrap(FWD - goal)).astype(float) + p["w_clear"] * soft
-        cost[~ff] = np.inf
+        if avoid < 0:
+            cost[FWD < -5] += 90.0
+        elif avoid > 0:
+            cost[FWD > 5] += 90.0
+        cost[~ok] = np.inf
         return int(np.argmin(cost))
-    if fb:                                        # Sackgasse, hinten frei: zurueck und gegenlenken,
-        if abs(side) < 0.02:                      # sodass die Front zur Seite mit mehr Platz schwenkt
+    if fb:                                                # Sackgasse, hinten frei: zurueck und gegenlenken,
+        if avoid:                                         # Front schwenkt zur Seite, die nicht probiert wurde,
+            return BR if avoid < 0 else BL
+        if abs(side) < 0.02:                              # sonst zur Seite mit mehr Platz
             side = goal
         return BR if side > 0 else BL
     return STOP
@@ -265,13 +284,14 @@ def agreement(X, Y, p, cache=None):
     ok = 0
     for i, x in enumerate(X):
         free = free_sets(x[..., 0], p)
-        ok += teacher_class(free, goal_from(x), p) == Y[i]
+        ok += teacher_class(free, goal_from(x), p, *mem_of(x)) == Y[i]
     return ok / max(1, len(X))
 
 
 def fit_teacher(X, Y):
     """Sucht die Lehrer-Zahlen, mit denen er am haeufigsten mit deinen Beispielen uebereinstimmt."""
     goals = [goal_from(x) for x in X]
+    mems = [mem_of(x) for x in X]
     pts = [points(x[..., 0]) for x in X]
     best = None
     for mf in (0.20, 0.30, 0.40):
@@ -283,7 +303,7 @@ def fit_teacher(X, Y):
                 fr.append((~nb[:NF], bool(~nb[NF]), wide[:NF], side_room(f, r)))
             for w in (0.0, 15.0, 30.0, 60.0):
                 p = {"margin_f": mf, "half_w": hw, "w_clear": w}
-                ok = sum(teacher_class(fr[i], goals[i], p) == Y[i] for i in range(len(X))) / len(X)
+                ok = sum(teacher_class(fr[i], goals[i], p, *mems[i]) == Y[i] for i in range(len(X))) / len(X)
                 dist = abs(mf - DEFAULTS["margin_f"]) / 0.1 + abs(hw - DEFAULTS["half_w"]) / 0.03 + w / 30
                 key = (-round(ok, 6), dist)
                 if best is None or key < best[0]:
@@ -317,8 +337,10 @@ def make_dataset(n_scenes, per_scene=3, seed=0, progress=None):
         free = free_sets(img)
         for _ in range(per_scene):
             goal = rng.uniform(-60, 60) if rng.random() < 0.5 else rng.uniform(-180, 180)
-            X.append(stack(img, goal))
-            Y.append(teacher_class(free, goal))
+            rev = rng.random() < 0.25
+            avoid = int(rng.choice([0, -1, 1], p=[0.6, 0.2, 0.2]))
+            X.append(stack(img, goal, rev, avoid))
+            Y.append(teacher_class(free, goal, None, rev, avoid))
             G.append(goal)
         if progress and i % 250 == 0:
             progress(i, n_scenes)
@@ -329,33 +351,41 @@ def make_dataset(n_scenes, per_scene=3, seed=0, progress=None):
 def build_model():
     from tensorflow import keras
     from tensorflow.keras import layers
-    m = keras.Sequential([
-        layers.Input((S, S, 2)),
-        layers.Conv2D(16, 3, padding="same", activation="relu"), layers.MaxPooling2D(2),
-        layers.Conv2D(32, 3, padding="same", activation="relu"), layers.MaxPooling2D(2),
-        layers.Conv2D(64, 3, padding="same", activation="relu"), layers.MaxPooling2D(2),
-        layers.Flatten(),
-        layers.Dense(128, activation="relu"), layers.Dropout(0.2),
-        layers.Dense(NB, activation="softmax"),
-    ])
+    inp = layers.Input((S, S, 5))
+    h = layers.Conv2D(16, 3, padding="same", activation="relu")(inp)
+    h = layers.MaxPooling2D(2)(h)
+    h = layers.Conv2D(32, 3, padding="same", activation="relu")(h)
+    h = layers.MaxPooling2D(2)(h)
+    h = layers.Conv2D(64, 3, padding="same", activation="relu")(h)
+    h = layers.MaxPooling2D(2)(h)
+    h = layers.Flatten()(h)
+    mem = layers.Flatten()(layers.Cropping2D(((0, S - 1), (0, S - 1)))(inp))     # ein Pixel = die Gedaechtnis-Bits direkt
+    h = layers.Concatenate()([h, mem])
+    h = layers.Dense(128, activation="relu")(h)
+    h = layers.Dropout(0.2)(h)
+    m = keras.Model(inp, layers.Dense(NB, activation="softmax")(h))
     m.compile(optimizer="adam", loss="sparse_categorical_crossentropy", metrics=["accuracy"])
     return m
 
 
 def mirror_x(x):
-    return np.roll(np.flip(x, axis=1), 1, axis=1)          # links <-> rechts um die Lidar-Mitte
+    y = np.roll(np.flip(x, axis=1), 1, axis=1)             # links <-> rechts um die Lidar-Mitte
+    y[..., [3, 4]] = y[..., [4, 3]]                        # 'vermeide links' <-> 'vermeide rechts'
+    return y
 
 
 class Own:
     """Eigene Beispiele (Bild + Ziel + richtige Klasse), jeweils mit Spiegelbild."""
     def __init__(self):
         self.lock = threading.Lock()
-        self.X = np.zeros((0, S, S, 2), np.uint8)
+        self.X = np.zeros((0, S, S, 5), np.uint8)
         self.Y = np.zeros((0,), np.int32)
         if os.path.exists(OWN_PATH):
             try:
                 d = np.load(OWN_PATH)
                 self.X, self.Y = d["X"], d["Y"]
+                if self.X.shape[-1] == 2:                        # aeltere Beispiele ohne Gedaechtnis: Bits = 0
+                    self.X = np.concatenate([self.X, np.zeros(self.X.shape[:3] + (3,), np.uint8)], -1)
                 self.Y[self.Y == BACK] = STOP                    # alte zurueck-Beispiele zaehlen jetzt als Stopp
             except Exception:
                 pass
@@ -368,8 +398,8 @@ class Own:
         np.savez_compressed(tmp, X=self.X, Y=self.Y)
         os.replace(tmp, OWN_PATH)
 
-    def add(self, img, goal, k):
-        x = stack(img, goal)
+    def add(self, img, goal, k, rev=0, avoid=0):
+        x = stack(img, goal, rev, avoid)
         with self.lock:
             self.X = np.concatenate([self.X, x[None], mirror_x(x)[None]])
             self.Y = np.concatenate([self.Y, [k, mirror_class(k)]]).astype(np.int32)
@@ -395,8 +425,8 @@ class Engine:
             return
         from tensorflow import keras
         m = keras.models.load_model(MODEL_PATH)
-        if m.output_shape[-1] != NB:                     # altes Modell mit anderer Klassenzahl: sichern, neu trainieren
-            alt = MODEL_PATH.replace(".keras", f"_alt_{m.output_shape[-1]}klassen.keras")
+        if m.output_shape[-1] != NB or m.input_shape[-1] != 5:   # altes Modell (andere Klassen/Eingabe): sichern, neu trainieren
+            alt = MODEL_PATH.replace(".keras", f"_alt_{m.input_shape[-1]}kanal_{m.output_shape[-1]}klassen.keras")
             if not os.path.exists(alt):
                 os.replace(MODEL_PATH, alt)
             return
@@ -407,8 +437,8 @@ class Engine:
         except Exception:
             self.meta = {}
 
-    def probs(self, img, goal):
-        p = self.model.predict(stack(img, goal)[None], verbose=0)[0].astype(float)
+    def probs(self, img, goal, rev=0, avoid=0):
+        p = self.model.predict(stack(img, goal, rev, avoid)[None], verbose=0)[0].astype(float)
         p[BACK] = 0.0                                    # Rueckwaerts wird nie gewaehlt
         return p / max(p.sum(), 1e-9)
 
@@ -495,7 +525,7 @@ class Trainer:
                     before_h = float((old.predict(ohx, verbose=0).argmax(1) == ohy).mean())
                 backup = MODEL_PATH.replace(".keras", time.strftime("_alt_%Y%m%d-%H%M%S.keras"))
                 old.save(backup)
-            if cont and old is not None and old.output_shape[-1] == NB:
+            if cont and old is not None and old.output_shape[-1] == NB and old.input_shape[-1] == 5:
                 model = old
                 model.compile(optimizer=keras.optimizers.Adam(1e-4), loss="sparse_categorical_crossentropy", metrics=["accuracy"])
                 how = "weiter mit bisherigem Stand"
@@ -565,6 +595,9 @@ input[type=range]{width:300px}
   <div class="g" style="font-size:12px;margin-bottom:6px">Malen im Bild (Shift/Rechtsklick radiert). Nach &bdquo;Richtung zeigen&ldquo; ins Bild klicken (Auto-Mitte = Lidar), danach wieder malen.</div>
   <p>Zielrichtung: <b id="gv">0</b>&deg;<br><input id="goal" type="range" min="-180" max="180" value="0"></p>
   <p id="res" style="font-size:16px"></p>
+  <p style="margin:4px 0;font-size:13px" class="g">Merkzettel: <label><input type="checkbox" id="gR"> f&auml;hrt r&uuml;ckw&auml;rts</label>
+     &middot; nicht geklappt: <select id="gA"><option value="0">keine Seite</option><option value="-1">links</option><option value="1">rechts</option></select>
+     <span id="gl"></span></p>
   <p>Richtig ist: <button id="cT" class="on">Lehrer</button><button id="cN">Netz</button>
      Eigene Eingabe: <button id="mD">Richtung zeigen</button><button id="cZL">zur&uuml;ck, Front nach links</button><button id="cZR">zur&uuml;ck, Front nach rechts</button><button id="cS">Stopp</button> <span id="ch" class="y"></span></p>
   <button id="save">Als Beispiel speichern</button><button id="undo">R&uuml;ckg&auml;ngig</button>
@@ -638,7 +671,8 @@ function bars(){
 function post(u,o,cb){var x=new XMLHttpRequest();x.open('POST',u);x.setRequestHeader('Content-Type','application/json');
   x.onload=function(){try{cb(JSON.parse(x.responseText))}catch(e){}};x.send(JSON.stringify(o));}
 function name(kind,a){return kind=='vor'?(a+'&deg;'):(kind=='zl'?'zur&uuml;ck, Front links':(kind=='zr'?'zur&uuml;ck, Front rechts':'STOPP'))}
-function ask(){post('/predict',{img:Array.prototype.slice.call(img),goal:goal},applyPred)}
+function mem(){return {rev:document.getElementById('gR').checked?1:0,avoid:+document.getElementById('gA').value}}
+function ask(){var m=mem();post('/predict',{img:Array.prototype.slice.call(img),goal:goal,rev:m.rev,avoid:m.avoid},applyPred)}
 function applyPred(r){
   {
     pred=r.error?null:r;draw();bars();
@@ -675,6 +709,7 @@ cv.addEventListener('pointerup',function(){down=false});
 cv.addEventListener('contextmenu',function(e){e.preventDefault()});
 function setMode(m){mode=m;document.getElementById('mD').className=m=='D'?'on':'';cv.style.cursor=m=='D'?'pointer':'crosshair'}
 document.getElementById('mD').onclick=function(){setMode(mode=='D'?'P':'D')};
+document.getElementById('gR').onchange=document.getElementById('gA').onchange=function(){if(!live||frozen)later()};
 document.getElementById('goal').oninput=function(){goal=+this.value;document.getElementById('gv').textContent=goal;if(chosen)setChosen(null);draw();later()};
 document.getElementById('clr').onclick=function(){freeze();img.fill(0);setChosen(null);ask()};
 document.getElementById('rnd').onclick=function(){freeze();post('/scene',{},function(r){img=Uint8Array.from(r.img);setChosen(null);ask()})};
@@ -686,7 +721,7 @@ document.getElementById('cS').onclick=function(){setMode('P');setChosen({kind:'s
 document.getElementById('save').onclick=function(){freeze();
   var ch=chosen||{kind:pred.teacher_kind,angle:pred.teacher,src:'L'};
   var what=name(ch.kind,ch.angle)+' \u2013 '+(ch.src=='L'?'Lehrer':(ch.src=='N'?'Netz':'deine Wahl'));
-  post('/own',{img:Array.prototype.slice.call(img),goal:goal,kind:ch.kind,angle:ch.angle},function(r){
+  var m=mem();post('/own',{img:Array.prototype.slice.call(img),goal:goal,kind:ch.kind,angle:ch.angle,rev:m.rev,avoid:m.avoid},function(r){
     if(r.error){document.getElementById('own').textContent='NICHT gespeichert: '+r.error;return;}
     document.getElementById('own').innerHTML='<span class="k">\u2713 gespeichert ('+what+', mit Spiegelbild)</span> &middot; Eigene Beispiele: '+r.own;
     setChosen(null);});};
@@ -741,7 +776,7 @@ document.getElementById('wsb').onclick=function(){
   if(ws){ws.close();return}
   var url=document.getElementById('wsu').value;liveStatus('verbinde ...');
   try{ws=new WebSocket(url)}catch(e){liveStatus('Adresse ungueltig');ws=null;return}
-  ws.onopen=function(){live=true;scanN=0;document.getElementById('wsb').textContent='Trennen';document.getElementById('frz').disabled=false;liveStatus('verbunden')};
+  ws.onopen=function(){live=true;scanN=0;memReset();document.getElementById('wsb').textContent='Trennen';document.getElementById('frz').disabled=false;liveStatus('verbunden')};
   ws.onclose=function(){live=false;ws=null;setFrozen(false);document.getElementById('wsb').textContent='Verbinden';document.getElementById('frz').disabled=true;liveStatus('getrennt')};
   ws.onerror=function(){liveStatus('Fehler - Adresse/Netz pruefen')};
   ws.onmessage=function(ev){
@@ -752,8 +787,9 @@ document.getElementById('wsb').onclick=function(){
     var rg=toRanges(scan);drawRadar(rg);
     var now=Date.now();if(inflight||now-lastSend<200)return;
     inflight=true;lastSend=now;
-    post('/scan',{ranges:rg,goal:goal},function(r){inflight=false;if(frozen||r.img===undefined)return;
-      img=Uint8Array.from(r.img);setChosen(null);applyPred(r);
+    var m=mem();
+    post('/scan',{ranges:rg,goal:goal,rev:m.rev,avoid:m.avoid},function(r){inflight=false;if(frozen||r.img===undefined)return;
+      img=Uint8Array.from(r.img);setChosen(null);applyPred(r);memUpdate(r);
       netCmd=r.error?null:{kind:r.kind,angle:r.angle,free:r.free,time:Date.now()};});
   };
 };
@@ -783,6 +819,19 @@ function finishCal(){
   if(lastScan)drawRadar(toRanges(lastScan));
 }
 
+
+// ---- Merkzettel im Live-Betrieb: wird automatisch gefuehrt (rueckwaerts / welche Seite nicht geklappt hat)
+var lastBack=false,lastFwd=0,fwdN=0;
+function setAvoid(a){document.getElementById('gA').value=String(a)}
+function memReset(){lastBack=false;lastFwd=0;fwdN=0;document.getElementById('gR').checked=false;setAvoid(0)}
+function memUpdate(r){
+  if(r.error)return;
+  var back=(r.kind=='zl'||r.kind=='zr');
+  if(back){if(!lastBack&&Math.abs(lastFwd)>=10)setAvoid(lastFwd<0?-1:1);fwdN=0;}   // Richtung vor dem Stillstand = hat nicht geklappt
+  else if(r.kind=='vor'){lastFwd=r.angle;fwdN++;if(fwdN>=25)setAvoid(0);}           // ca. 5 s vorwaerts ohne Probleme: vergessen
+  else fwdN=0;
+  lastBack=back;document.getElementById('gR').checked=back;
+}
 // ---------------- Auto lenken (sendet nur bei "Lenken: AN") ----------------
 var mws=null,armed=false,netCmd=null,smS=0,MID=['ml','mr','mang','moff','msm','mcs'];
 function mnum(id,d){var v=parseFloat(document.getElementById(id).value);return isFinite(v)?v:d}
@@ -870,15 +919,15 @@ def make_handler(engine, trainer, own):
             else:
                 self._send({"error": "nicht gefunden"}, 404)
 
-        def _predict(self, img, goal):
+        def _predict(self, img, goal, rev=0, avoid=0):
             free = free_sets(img)
-            tk = teacher_class(free, goal)
+            tk = teacher_class(free, goal, None, rev, avoid)
             tkind, tang = action_of(tk)
             out = {"teacher": tang, "teacher_kind": tkind, "own": own.count()}
             if engine.model is None:
                 out["error"] = "Noch kein Modell - rechts auf Trainieren klicken"
                 return out
-            p = engine.probs(img, goal)
+            p = engine.probs(img, goal, rev, avoid)
             k = int(np.argmax(p))
             kind, ang = action_of(k)
             out.update({"probs": [float(v) for v in p], "kind": kind, "angle": ang, "free": class_free(free, k)})
@@ -890,11 +939,11 @@ def make_handler(engine, trainer, own):
                 d = json.loads(self.rfile.read(n) or b"{}")
                 if self.path == "/predict":
                     img = np.array(d["img"], np.uint8).reshape(S, S)
-                    self._send(self._predict(img, float(d["goal"])))
+                    self._send(self._predict(img, float(d["goal"]), int(d.get("rev", 0)), int(d.get("avoid", 0))))
                 elif self.path == "/scan":                       # echte Lidar-Daten: 360 Abstaende in m
                     rg = np.array([np.inf if v is None else v for v in d["ranges"]], float)
                     img = render(rg)
-                    out = self._predict(img, float(d.get("goal", 0)))
+                    out = self._predict(img, float(d.get("goal", 0)), int(d.get("rev", 0)), int(d.get("avoid", 0)))
                     out["img"] = img.flatten().tolist()
                     self._send(out)
                 elif self.path == "/scene":
@@ -914,7 +963,7 @@ def make_handler(engine, trainer, own):
                         k = STOP
                     else:
                         raise ValueError("unbekannte Richtung")
-                    self._send({"own": own.add(img, goal, k)})
+                    self._send({"own": own.add(img, goal, k, int(d.get("rev", 0)), int(d.get("avoid", 0)))})
                 elif self.path == "/own_undo":
                     self._send({"own": own.undo()})
                 elif self.path == "/train":
