@@ -599,7 +599,7 @@ input[type=range]{width:300px}
      &middot; nicht geklappt: <select id="gA"><option value="0">keine Seite</option><option value="-1">links</option><option value="1">rechts</option></select>
      <span id="gl"></span></p>
   <p>Richtig ist: <button id="cT" class="on">Lehrer</button><button id="cN">Netz</button>
-     Eigene Eingabe: <button id="mD">Richtung zeigen</button><button id="cZL">zur&uuml;ck, Front nach links</button><button id="cZR">zur&uuml;ck, Front nach rechts</button><button id="cS">Stopp</button> <span id="ch" class="y"></span></p>
+     Eigene Eingabe: <button id="mD">Richtung zeigen</button><button id="cZL">zur&uuml;ck nach hinten rechts</button><button id="cZR">zur&uuml;ck nach hinten links</button><button id="cS">Stopp</button> <span id="ch" class="y"></span></p>
   <button id="save">Als Beispiel speichern</button><button id="undo">R&uuml;ckg&auml;ngig</button>
   <div class="g" style="font-size:12px;margin-top:2px">Die Auswahl oben z&auml;hlt erst nach &bdquo;Speichern&ldquo;.</div>
   <div id="own" class="g" style="margin-top:4px"></div>
@@ -664,13 +664,13 @@ function draw(){
 function bars(){
   var b=document.getElementById('bars'),l=document.getElementById('lbl');
   if(!b.children.length){for(var k=0;k<NB;k++){b.appendChild(document.createElement('div'));var s=document.createElement('span');
-    s.textContent=k<NF?((k%6==0)?fa(k):''):(k==STOP?'stop':(k==BL?'zL':(k==BR?'zR':'')));l.appendChild(s);}}
+    s.textContent=k<NF?((k%6==0)?fa(k):''):(k==STOP?'stop':(k==BL?'hR':(k==BR?'hL':'')));l.appendChild(s);}}
   var mx=pred?Math.max.apply(null,pred.probs):0;
   for(var k=0;k<NB;k++){var d=b.children[k];d.style.height=(pred?pred.probs[k]*70:0)+'px';d.className=(pred&&pred.probs[k]==mx)?'top':'';}
 }
 function post(u,o,cb){var x=new XMLHttpRequest();x.open('POST',u);x.setRequestHeader('Content-Type','application/json');
   x.onload=function(){try{cb(JSON.parse(x.responseText))}catch(e){}};x.send(JSON.stringify(o));}
-function name(kind,a){return kind=='vor'?(a+'&deg;'):(kind=='zl'?'zur&uuml;ck, Front links':(kind=='zr'?'zur&uuml;ck, Front rechts':'STOPP'))}
+function name(kind,a){return kind=='vor'?(a+'&deg;'):(kind=='zl'?'zur&uuml;ck hinten rechts':(kind=='zr'?'zur&uuml;ck hinten links':'STOPP'))}
 function mem(){return {rev:document.getElementById('gR').checked?1:0,avoid:+document.getElementById('gA').value}}
 function ask(){var m=mem();post('/predict',{img:Array.prototype.slice.call(img),goal:goal,rev:m.rev,avoid:m.avoid},applyPred)}
 function applyPred(r){
@@ -855,7 +855,7 @@ function mtick(){
     var left=netCmd.kind==='zl',rv=mclamp(mnum('mrev',0),0,60),cs=mclamp(mnum('mcs',100),0,100)/100;
     target=(left?mnum('mr',160):mnum('ml',-160))*cs+mnum('moff',0);
     t=(netCmd.free&&rv>0)?-rv:0;
-    txt='Netz: zurueck, Front nach '+(left?'links':'rechts')+(rv>0&&!netCmd.free?' | hinten nicht frei - kein Gas':'');
+    txt='Netz: zurueck nach hinten '+(left?'rechts':'links')+' (Front schwenkt '+(left?'links':'rechts')+')'+(rv>0&&!netCmd.free?' | hinten nicht frei - kein Gas':'');
   }
   else if(netCmd.kind!=='vor'){txt='Netz sagt Stopp';}
   else{
