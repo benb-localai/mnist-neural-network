@@ -4,7 +4,7 @@ lidar_steer.py - kleines Lenk-Netz fuer das RC-Car (nur Lenkung, erste Stufe)
 
 Das Netz sieht einen kleinen Ausschnitt um den LIDAR (1,5 m Durchmesser, oben = vorn,
 64x64 Pixel) und eine Zielrichtung (Winkel zum naechsten Wegpunkt).
-Das Auto sitzt so im Bild: Lidar in der Mitte, vorn 20 cm, hinten 27 cm, seitlich je 15 cm.
+Das Auto sitzt so im Bild: Lidar in der Mitte, vorn 20 cm, hinten 27 cm, seitlich je 11 cm.
 
 Kanal 1 = Lidar-Punkte, Kanal 2 = Strahl in Zielrichtung.
 Ausgabe = 39 Klassen: Lenkrichtung -90..90 Grad in 5-Grad-Schritten (0 = geradeaus),
@@ -39,7 +39,7 @@ R = 0.75                    # Radius des Ausschnitts in Metern (1,5 m Durchmesse
 M = 2 * R / S               # Meter pro Pixel
 
 # Auto relativ zum Lidar (Meter)
-BODY_F, BODY_B, BODY_H = 0.20, 0.27, 0.15            # gemessen: Front 20 cm, Heck 27 cm, seitlich 15 cm
+BODY_F, BODY_B, BODY_H = 0.20, 0.27, 0.11            # gemessen: Front 20 cm, Heck 27 cm, Breite 22 cm (je 11 cm seitlich)
 MARGIN_B = 0.20                                    # Sicherheitsraum nach hinten
 DEFAULTS = {"margin_f": 0.30, "half_w": 0.20, "w_clear": 0.0}   # Lehrer: Raum vorn, halbe Korridorbreite, Abstandswunsch (Grad)
 PARAMS = dict(DEFAULTS)
