@@ -418,6 +418,16 @@ class Own:
             hit = np.nonzero((self.X == x[None]).all(axis=(1, 2, 3)))[0]
             return int(self.Y[hit[-1]]) if len(hit) else None
 
+    def clear(self):
+        """Alle eigenen Beispiele loeschen (Vollneustart). Eine Sicherung bleibt als lidar_own_alt.npz liegen."""
+        with self.lock:
+            if len(self.Y):
+                np.savez_compressed(OWN_PATH.replace(".npz", "_alt.npz"), X=self.X, Y=self.Y)
+            self.X = np.zeros((0, S, S, 5), np.uint8)
+            self.Y = np.zeros((0,), np.int32)
+            self._save()
+        return 0
+
     def undo(self):
         with self.lock:
             if len(self.Y) >= 2:
@@ -634,7 +644,7 @@ input[type=range]{width:100%;max-width:300px}
   <p style="margin:4px 0"><label style="font-size:15px"><input type="checkbox" id="gH"> <b>Haken</b></label> <span class="g">hier kann es zu Fehlverhalten kommen &ndash; zweite Entscheidung (nach dem Zur&uuml;cksetzen), die andere Seite wird probiert. Das Bild zeigt dann die Pfeile von &#9313;.</span></p>
   <p>Richtig ist: <button id="cT" class="on">Lehrer</button><button id="cN">Netz</button>
      Eigene Eingabe: <button id="mD">Richtung zeigen</button><button id="cZL">zur&uuml;ck nach hinten rechts</button><button id="cZR">zur&uuml;ck nach hinten links</button><button id="cS">Stopp</button> <span id="ch" class="y"></span></p>
-  <button id="save">Als Beispiel speichern</button><button id="undo">R&uuml;ckg&auml;ngig</button>
+  <button id="save">Als Beispiel speichern</button><button id="undo">R&uuml;ckg&auml;ngig</button> <button id="ownclr" title="l&ouml;scht alle eigenen Beispiele und setzt den Lehrer auf Standard zur&uuml;ck (Sicherung bleibt)">Alle eigenen Beispiele l&ouml;schen</button>
   <div class="g" style="font-size:12px;margin-top:2px">Die Auswahl oben z&auml;hlt erst nach &bdquo;Speichern&ldquo;.</div>
   <div id="own" class="g" style="margin-top:4px"></div>
   </div>
@@ -816,6 +826,9 @@ document.getElementById('save').onclick=function(){freeze();
     if(r.error){document.getElementById('own').textContent='NICHT gespeichert: '+r.error;return;}
     document.getElementById('own').innerHTML='<span class="k">\u2713 gespeichert ('+what+', mit Spiegelbild)</span> &middot; Eigene Beispiele: '+r.own;
     setChosen(null);ask();});};
+document.getElementById('ownclr').onclick=function(){
+  if(!confirm('ALLE eigenen Beispiele loeschen und die Lehrer-Werte auf Standard zuruecksetzen?\nEine Sicherung bleibt als lidar_own_alt.npz liegen. Danach neu trainieren (ohne "weitermachen").'))return;
+  post('/own_clear',{},function(r){document.getElementById('own').textContent='Alle eigenen Beispiele geloescht \u00b7 Eigene Beispiele: 0 \u00b7 jetzt neu trainieren';ask()})};
 document.getElementById('undo').onclick=function(){post('/own_undo',{},function(r){document.getElementById('own').textContent='letztes Beispiel entfernt \u00b7 Eigene Beispiele: '+r.own;ask()})};
 document.getElementById('train').onclick=function(){post('/train',{scenes:+document.getElementById('n').value,epochs:+document.getElementById('ep').value,cont:document.getElementById('cont').checked},function(r){
   if(r.started)poll();else document.getElementById('st').textContent=r.message||'nicht gestartet'})};
@@ -1508,6 +1521,10 @@ def make_handler(engine, trainer, own, mapper):
                     else:
                         raise ValueError("unbekannte Richtung")
                     self._send({"own": own.add(img, goal, k, int(d.get("rev", 0)), int(d.get("avoid", 0)))})
+                elif self.path == "/own_clear":
+                    own.clear()
+                    PARAMS.clear(); PARAMS.update(DEFAULTS); save_params()      # Lehrer-Werte zurueck auf Standard
+                    self._send({"own": 0})
                 elif self.path == "/own_undo":
                     self._send({"own": own.undo()})
                 elif self.path == "/train":
