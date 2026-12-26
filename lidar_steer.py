@@ -340,8 +340,8 @@ def make_dataset(n_scenes, per_scene=3, seed=0, progress=None):
         free = free_sets(img)
         for _ in range(per_scene):
             goal = rng.uniform(-60, 60) if rng.random() < 0.5 else rng.uniform(-180, 180)
-            rev = rng.random() < 0.25
-            avoid = int(rng.choice([0, -1, 1], p=[0.6, 0.2, 0.2]))
+            rev = rng.random() < 0.25                                   # Haken ("kommt nicht weiter")
+            avoid = int(rng.choice([0, -1, 1], p=[0.4, 0.3, 0.3])) if rev else 0
             X.append(stack(img, goal, rev, avoid))
             Y.append(teacher_class(free, goal, None, rev, avoid))
             G.append(goal)
@@ -631,7 +631,7 @@ input[type=range]{width:100%;max-width:300px}
   <div class="g" style="font-size:12px;margin-bottom:6px">Malen im Bild (Shift/Rechtsklick radiert). Nach &bdquo;Richtung zeigen&ldquo; ins Bild klicken (Auto-Mitte = Lidar), danach wieder malen.</div>
   <p>Zielrichtung: <b id="gv">0</b>&deg;<br><input id="goal" type="range" min="-180" max="180" value="0"></p>
   <div class="vc on" id="vA" data-v="A"><div class="vt">&#9312; OHNE Haken <span class="g" style="font-weight:400">&ndash; normale Fahrt</span> <span id="vAl" class="y"></span></div><div class="vx" id="vAx">&ndash;</div></div>
-  <div class="vc" id="vB" data-v="B"><div class="vt">&#9313; MIT Haken <span class="g" style="font-weight:400">&ndash; zweite Entscheidung, nach dem Zur&uuml;cksetzen (Seite von &#9312; wird vermieden)</span> <span id="vBl" class="y"></span></div>
+  <div class="vc" id="vB" data-v="B"><div class="vt">&#9313; MIT Haken <span class="g" style="font-weight:400">&ndash; wenn das Auto &bdquo;nicht weiterkommt&ldquo; (Seite von &#9312; wird vermieden)</span> <span id="vBl" class="y"></span></div>
     <div class="g" id="vBs" style="font-size:12px"></div>
     <div class="vx" id="vBx">&ndash;</div></div>
   <div class="g" style="font-size:12px">Klick auf eine Karte = du bearbeitest und speicherst f&uuml;r diese. Das Bild zeigt die Pfeile der gew&auml;hlten Karte.</div>
@@ -641,7 +641,7 @@ input[type=range]{width:100%;max-width:300px}
  <section class="pn" data-id="bsp">
   <div class="ph"><span>&#8942;&#8942; Beispiel speichern</span><span class="sp"></span><button class="wb" title="breiter / schmaler">&harr;</button></div>
   <div class="pb">
-  <p style="margin:4px 0"><label style="font-size:15px"><input type="checkbox" id="gH"> <b>Haken</b></label> <span class="g">hier kann es zu Fehlverhalten kommen &ndash; zweite Entscheidung (nach dem Zur&uuml;cksetzen), die andere Seite wird probiert. Das Bild zeigt dann die Pfeile von &#9313;.</span></p>
+  <p style="margin:4px 0"><label style="font-size:15px"><input type="checkbox" id="gH"> <b>Haken</b></label> <span class="g">das Auto kommt nicht weiter (steht oder pendelt) &ndash; zweite Entscheidung, die andere Seite wird probiert. Beim Fahren setzt die Karte den Haken selbst. Das Bild zeigt dann die Pfeile von &#9313;.</span></p>
   <p>Richtig ist: <button id="cT" class="on">Lehrer</button><button id="cN">Netz</button>
      Eigene Eingabe: <button id="mD">Richtung zeigen</button><button id="cZL">zur&uuml;ck nach hinten rechts</button><button id="cZR">zur&uuml;ck nach hinten links</button><button id="cS">Stopp</button> <span id="ch" class="y"></span></p>
   <button id="save">Als Beispiel speichern</button><button id="undo">R&uuml;ckg&auml;ngig</button> <button id="ownclr" title="l&ouml;scht alle eigenen Beispiele und setzt den Lehrer auf Standard zur&uuml;ck (Sicherung bleibt)">Alle eigenen Beispiele l&ouml;schen</button>
@@ -743,7 +743,8 @@ function post(u,o,cb){var x=new XMLHttpRequest();x.open('POST',u);x.setRequestHe
 function name(kind,a){return kind=='vor'?(a+'&deg;'):(kind=='zl'?'zur&uuml;ck hinten rechts':(kind=='zr'?'zur&uuml;ck hinten links':'STOPP'))}
 var view='A',predA=null,predB=null,lastA=0;
 var liveRev=0,liveAvoid=0,autoAvoid=0,chosenBy={A:null,B:null};
-function sideOf(r){return (r&&!r.error&&r.kind=='vor'&&Math.abs(r.angle)>=10)?(r.angle<0?-1:1):((r&&r.teacher_kind=='vor'&&Math.abs(r.teacher)>=10)?(r.teacher<0?-1:1):0)}
+function sideOne(k,a){return k=='zl'?-1:(k=='zr'?1:((k=='vor'&&a!==null&&Math.abs(a)>=10)?(a<0?-1:1):0))}
+function sideOf(r){if(!r)return 0;var q=(!r.error)?sideOne(r.kind,r.angle):0;return q||sideOne(r.teacher_kind,r.teacher)}
 function memOf(v){if(v=='A')return {rev:0,avoid:0};
   if(live&&!frozen)return {rev:liveRev,avoid:liveAvoid};           // Live: der echte Merkzettel des Autos
   return {rev:1,avoid:autoAvoid}}                                  // Bearbeiten: Haken = gerade zurueckgesetzt, Seite von Karte 1 wird vermieden
@@ -762,7 +763,7 @@ function refresh(){
   pred=view=='A'?predA:predB;
   document.getElementById('vA').className='vc'+(view=='A'?' on':'');document.getElementById('vB').className='vc'+(view=='B'?' on':'');
   document.getElementById('vBl').textContent=(live&&!frozen)?'\u2190 so entscheidet das Auto gerade':'';
-  var mb=memOf('B');document.getElementById('vBs').textContent=(live&&!frozen)?('Merkzettel des Autos: '+(mb.rev?'f\u00e4hrt r\u00fcckw\u00e4rts':'vorw\u00e4rts')+', '+(mb.avoid?(mb.avoid<0?'links':'rechts')+' hat nicht geklappt':'keine Seite gemerkt')):
+  var mb=memOf('B');document.getElementById('vBs').textContent=(live&&!frozen)?hookText():
     (mb.avoid?('\u2460 lenkt nach '+(mb.avoid<0?'links':'rechts')+' \u2192 \u2461 vermeidet '+(mb.avoid<0?'links':'rechts')):'\u2460 lenkt (fast) geradeaus \u2192 keine Seite zu vermeiden');
   document.getElementById('gH').checked=(view=='B');
   var r=pred;if(r){document.getElementById('res').innerHTML='Du siehst: <b>'+vlabel(view)+'</b>';
@@ -925,17 +926,52 @@ function finishCal(){
 }
 
 
-// ---- Merkzettel im Live-Betrieb: wird automatisch gefuehrt (rueckwaerts / welche Seite nicht geklappt hat)
-var lastBack=false,lastFwd=0,fwdN=0;
-function setAvoid(a){liveAvoid=a}
-function memReset(){lastBack=false;lastFwd=0;fwdN=0;liveRev=0;setAvoid(0)}
+// ---- Haken im Live-Betrieb: "kommt nicht weiter" wird aus der Karten-Position erkannt (nicht vom Netz geraten)
+var HK_STILL_S=1.5,HK_STILL_M=0.03,HK_PEND_S=9,HK_PEND_DIAG=0.7,HK_FREE_M=1.0,HK_MAX_S=60;
+var hook=false,hookWhy='',hookAvoid=0,hookT=0,hookP=null,posH=[],gasH=[],lastBack=false,lastBackKind='',lastBackT=0,lastFwd=0,lastKind='';
+function hkNow(){return Date.now()}
+function noteGas(on){var n=hkNow();gasH.push([n,on?1:0]);while(gasH.length&&gasH[0][0]<n-15000)gasH.shift()}
+function notePose(st){var n=hkNow();
+  if(!st||!st.pose||st.q<0.35){posH=[];return}
+  posH.push([n,st.pose[0],st.pose[1]]);while(posH.length&&posH[0][0]<n-15000)posH.shift()}
+function gasFrac(sec){var n=hkNow(),a=0,b=0;
+  if(!gasH.length||gasH[0][0]>n-sec*900)return -1;                  // Auto war nicht lange genug am Fahren (Lenken AN)
+  gasH.forEach(function(g){if(g[0]>=n-sec*1000){b++;a+=g[1]}});return b?a/b:-1}
+function hookOn(why){hook=true;hookWhy=why;hookT=hkNow();var p=posH[posH.length-1];hookP=p?[p[1],p[2]]:null;
+  hookAvoid=(lastBackKind&&hkNow()-lastBackT<30000)?(lastBackKind=='zl'?-1:1):(Math.abs(lastFwd)>=10?(lastFwd<0?-1:1):0);
+  syncMem()}
+function hookOff(){if(!hook&&!posH.length)return;hook=false;hookWhy='';hookAvoid=0;hookP=null;posH=[];gasH=[];syncMem()}
+function syncMem(){liveRev=hook?1:0;liveAvoid=hook?hookAvoid:0;if(typeof refresh==='function')refresh()}
+function hookText(){
+  if(!armed&&!hook)return 'Haken: aus (wird nur bei "Lenken: AN" und aktiver Karte erkannt)';
+  if(!hook)return 'Haken: aus \u2013 das Auto kommt voran';
+  var d=(hookP&&posH.length)?Math.hypot(posH[posH.length-1][1]-hookP[0],posH[posH.length-1][2]-hookP[1]):0;
+  return 'Haken AN ('+hookWhy+', seit '+Math.round((hkNow()-hookT)/1000)+' s, '+(hookAvoid?(hookAvoid<0?'links':'rechts')+' wird vermieden':'keine Seite')+') \u2013 aus nach '+HK_FREE_M.toFixed(1)+' m Entfernung, jetzt '+d.toFixed(2)+' m'}
+function checkProgress(){
+  var n=hkNow();
+  if(!armed){if(hook)hookOff();return}
+  if(!posH.length)return;
+  var cur=posH[posH.length-1];
+  if(hook){
+    var d=hookP?Math.hypot(cur[1]-hookP[0],cur[2]-hookP[1]):0;
+    if(d>=HK_FREE_M||n-hookT>HK_MAX_S*1000)hookOff();else if(typeof refresh==='function')refresh();
+    return}
+  var g=gasFrac(HK_STILL_S);
+  if(g>=0.8){var o=posH.filter(function(p){return p[0]>=n-HK_STILL_S*1000});
+    if(o.length>=3&&o[0][0]<=n-HK_STILL_S*900&&Math.hypot(cur[1]-o[0][1],cur[2]-o[0][2])<HK_STILL_M){hookOn('Stillstand');return}}
+  g=gasFrac(HK_PEND_S);
+  if(g>=0.7&&posH[0][0]<=n-HK_PEND_S*900){
+    var x0=1e9,x1=-1e9,y0=1e9,y1=-1e9;posH.forEach(function(p){if(p[0]>=n-HK_PEND_S*1000){x0=Math.min(x0,p[1]);x1=Math.max(x1,p[1]);y0=Math.min(y0,p[2]);y1=Math.max(y1,p[2])}});
+    if(Math.hypot(x1-x0,y1-y0)<HK_PEND_DIAG)hookOn('Pendeln')}
+}
+function memReset(){lastBack=false;lastBackKind='';lastFwd=0;hook=false;hookWhy='';hookAvoid=0;hookP=null;posH=[];gasH=[];liveRev=0;liveAvoid=0}
 function memUpdate(r){
   if(r.error)return;
   var back=(r.kind=='zl'||r.kind=='zr');
-  if(back){if(!lastBack&&Math.abs(lastFwd)>=10)setAvoid(lastFwd<0?-1:1);fwdN=0;}   // Richtung vor dem Stillstand = hat nicht geklappt
-  else if(r.kind=='vor'){lastFwd=r.angle;fwdN++;if(fwdN>=25)setAvoid(0);}           // ca. 5 s vorwaerts ohne Probleme: vergessen
-  else fwdN=0;
-  lastBack=back;liveRev=back?1:0;
+  if(back){lastBackKind=r.kind;lastBackT=hkNow()}
+  else if(r.kind=='vor')lastFwd=r.angle;
+  if(lastBack&&!back&&hook){hookAvoid=(lastBackKind=='zl')?-1:1;syncMem()}   // Rueckwaertsfahrt beendet: naechstes Mal andere Seite
+  lastBack=back;
 }
 // ---------------- Auto lenken (sendet nur bei "Lenken: AN") ----------------
 var mws=null,armed=false,netCmd=null,smS=0,MID=['ml','mr','mang','moff','msm','mcs'];
@@ -949,6 +985,7 @@ function setArmed(on,why){
   var was=armed;armed=on&&!!mws&&mws.readyState===1&&live&&!frozen;
   if(on&&!armed){document.getElementById('mout').textContent='Lenken nicht moeglich: '+(!mws?'Auto-Verbindung fehlt':(!live?'Live-Radar nicht verbunden':'Live-Bild eingefroren'));}
   if(was&&!armed){msend(0,0);document.getElementById('mout').textContent='Lenken AUS'+(why?' ('+why+')':'')+' - 0/0 gesendet';}
+  if(!armed)hookOff();
   smS=0;var b=document.getElementById('mgo');b.textContent=armed?'Lenken: AN':'Lenken: AUS';b.className=armed?'on':'';
 }
 function mtick(){
@@ -973,6 +1010,7 @@ function mtick(){
   var a=mclamp(mnum('msm',0.5),0,0.9);smS=a*smS+(1-a)*target;
   if(t<0&&Math.abs(smS-target)>40){t=0;txt+=' | Lenkung noch nicht eingeschlagen';}   // erst gegenlenken, dann rueckwaerts
   var s=Math.round(mclamp(smS,-255,255));
+  noteGas(t!==0);
   msend(t,s);
   document.getElementById('mout').textContent='Sendet: Gas '+t+' | Lenkung '+s+'  ('+txt+')';
 }
@@ -1032,7 +1070,7 @@ function kdraw(){
 function kpoll(){
   var x=new XMLHttpRequest();x.open('GET','/map_state');x.timeout=1500;
   x.onload=function(){try{mapSt=JSON.parse(x.responseText)}catch(e){return}
-    var st=mapSt;
+    var st=mapSt;notePose(st);checkProgress();
     if(st.img&&st.img.rev!==mapRev){mapRev=st.img.rev;var im=new Image();im.onload=function(){mapImg=im;kdraw()};im.src='/map.png?r='+mapRev}
     document.getElementById('kst').innerHTML='<b>'+st.state+'</b>'+(st.pose?' &middot; x '+st.pose[0].toFixed(2)+' m, y '+st.pose[1].toFixed(2)+' m, '+st.pose[2].toFixed(0)+'&deg;':'')
       +'<br><span class="g">G&uuml;te '+Math.round(st.q*100)+' % &middot; '+st.hz.toFixed(1)+' Scans/s &middot; '+st.ms.toFixed(0)+' ms pro Scan &middot; Scans '+st.n+(st.saved?' &middot; Karte gespeichert vorhanden':'')+'</span>';
