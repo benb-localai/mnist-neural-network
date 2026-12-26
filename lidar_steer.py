@@ -45,8 +45,9 @@ M = 2 * R / S               # Meter pro Pixel
 # Auto relativ zum Lidar (Meter)
 BODY_F, BODY_B, BODY_H = 0.20, 0.27, 0.11            # gemessen: Front 20 cm, Heck 27 cm, Breite 22 cm (je 11 cm seitlich)
 MARGIN_B = 0.20                                    # Sicherheitsraum nach hinten
-DEFAULTS = {"margin_f": 0.30, "half_w": 0.20, "w_clear": 0.0}   # Lehrer: Raum vorn, halbe Korridorbreite, Abstandswunsch (Grad)
+DEFAULTS = {"margin_f": 0.25, "half_w": 0.17, "w_clear": 0.0}   # Lehrer: Raum vorn, halbe Korridorbreite, Abstandswunsch (Grad)
 PARAMS = dict(DEFAULTS)
+AUTOFIT = False      # True: beim Training den Lehrer aus den eigenen Beispielen anpassen (sonst bleiben DEINE Abstaende)
 TEACHER_PATH = os.path.join(HERE, "lidar_teacher.json")
 
 FWD = np.arange(-90, 91, 5)                        # Lenkrichtungen vorwaerts
@@ -508,14 +509,14 @@ class Trainer:
             pairs = len(oy) // 2
 
             # 1. Lehrer an deine Beispiele anpassen
-            if pairs >= 10:
+            if pairs >= 10 and AUTOFIT:
                 a0 = agreement(ox, oy, PARAMS)
                 new, a1 = fit_teacher(ox, oy)
                 PARAMS.update(new)
                 save_params()
                 notes.append(f"Lehrer stimmt mit dir ueberein: {a0:.0%} -> {a1:.0%} ({describe_params()})")
             else:
-                notes.append(f"Lehrer unveraendert ({describe_params()}); ab 10 eigenen Beispielen wird er angepasst")
+                notes.append(f"Lehrer fest nach deinen Abstaenden ({describe_params()})" + ("" if AUTOFIT else "; automatische Anpassung aus.") )
             self._set(message=notes[-1] + "\nSzenen werden erzeugt ...")
 
             # 2. frische Zufallsszenen mit dem eingestellten Lehrer
@@ -689,6 +690,9 @@ input[type=range]{width:100%;max-width:300px}
   <p>Szenen <input id="n" type="number" value="5000" style="width:70px"> Epochen <input id="ep" type="number" value="8" style="width:50px">
   <button id="train">Trainieren</button><button id="stop">Stopp</button><br>
   <label><input type="checkbox" id="cont"> mit bisherigem Stand weitermachen (schneller)</label></p>
+  <p style="margin:4px 0"><b>Lehrer-Abst&auml;nde</b> (wirken sofort auf &bdquo;blockiert&ldquo; und Gas; das Netz lernt sie erst beim n&auml;chsten Training)<br>
+   Raum vorn <input type="number" id="tmf" min="10" max="60" step="1" style="width:60px"> cm &middot; halbe Breite <input type="number" id="thw" min="12" max="35" step="1" style="width:60px"> cm <span class="g">(Auto: 11 cm &rarr; Luft je Seite = Wert &minus; 11)</span><br>
+   <label><input type="checkbox" id="tauto"> beim Training aus meinen Beispielen anpassen (&uuml;berschreibt die Werte)</label></p>
   <div id="st"></div><canvas id="hc" width="300" height="110" style="cursor:default"></canvas>
   </div>
  </section>
@@ -827,9 +831,16 @@ document.getElementById('save').onclick=function(){freeze();
     if(r.error){document.getElementById('own').textContent='NICHT gespeichert: '+r.error;return;}
     document.getElementById('own').innerHTML='<span class="k">\u2713 gespeichert ('+what+', mit Spiegelbild)</span> &middot; Eigene Beispiele: '+r.own;
     setChosen(null);ask();});};
+function tset(o){post('/teacher',o,function(r){tshow(r);ask()})}
+function tshow(r){var a=document.getElementById('tmf'),b=document.getElementById('thw');
+  if(document.activeElement!==a)a.value=r.margin_cm;if(document.activeElement!==b)b.value=r.half_cm;document.getElementById('tauto').checked=!!r.auto}
+document.getElementById('tmf').onchange=function(){tset({margin_cm:+this.value})};
+document.getElementById('thw').onchange=function(){tset({half_cm:+this.value})};
+document.getElementById('tauto').onchange=function(){tset({auto:this.checked})};
+post('/teacher',{},tshow);
 document.getElementById('ownclr').onclick=function(){
   if(!confirm('ALLE eigenen Beispiele loeschen und die Lehrer-Werte auf Standard zuruecksetzen?\nEine Sicherung bleibt als lidar_own_alt.npz liegen. Danach neu trainieren (ohne "weitermachen").'))return;
-  post('/own_clear',{},function(r){document.getElementById('own').textContent='Alle eigenen Beispiele geloescht \u00b7 Eigene Beispiele: 0 \u00b7 jetzt neu trainieren';ask()})};
+  post('/own_clear',{},function(r){document.getElementById('own').textContent='Alle eigenen Beispiele geloescht \u00b7 Eigene Beispiele: 0 \u00b7 jetzt neu trainieren';post('/teacher',{},tshow);ask()})};
 document.getElementById('undo').onclick=function(){post('/own_undo',{},function(r){document.getElementById('own').textContent='letztes Beispiel entfernt \u00b7 Eigene Beispiele: '+r.own;ask()})};
 document.getElementById('train').onclick=function(){post('/train',{scenes:+document.getElementById('n').value,epochs:+document.getElementById('ep').value,cont:document.getElementById('cont').checked},function(r){
   if(r.started)poll();else document.getElementById('st').textContent=r.message||'nicht gestartet'})};
@@ -1559,6 +1570,13 @@ def make_handler(engine, trainer, own, mapper):
                     else:
                         raise ValueError("unbekannte Richtung")
                     self._send({"own": own.add(img, goal, k, int(d.get("rev", 0)), int(d.get("avoid", 0)))})
+                elif self.path == "/teacher":                    # Lehrer-Abstaende lesen/setzen (cm)
+                    global AUTOFIT
+                    if "margin_cm" in d: PARAMS["margin_f"] = min(max(float(d["margin_cm"]), 10.0), 60.0) / 100
+                    if "half_cm" in d: PARAMS["half_w"] = min(max(float(d["half_cm"]), 12.0), 35.0) / 100
+                    if "auto" in d: AUTOFIT = bool(d["auto"])
+                    if "margin_cm" in d or "half_cm" in d: save_params()
+                    self._send({"margin_cm": round(PARAMS["margin_f"] * 100), "half_cm": round(PARAMS["half_w"] * 100), "auto": AUTOFIT})
                 elif self.path == "/own_clear":
                     own.clear()
                     PARAMS.clear(); PARAMS.update(DEFAULTS); save_params()      # Lehrer-Werte zurueck auf Standard
