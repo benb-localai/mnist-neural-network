@@ -406,6 +406,15 @@ class Own:
             self._save()
         return self.count()
 
+    def find(self, img, goal, rev=0, avoid=0):
+        """Klasse, die du fuer genau dieses Bild (mit diesem Ziel und Merkzettel) schon gespeichert hast, sonst None."""
+        x = stack(img, goal, rev, avoid)
+        with self.lock:
+            if not len(self.Y):
+                return None
+            hit = np.nonzero((self.X == x[None]).all(axis=(1, 2, 3)))[0]
+            return int(self.Y[hit[-1]]) if len(hit) else None
+
     def undo(self):
         with self.lock:
             if len(self.Y) >= 2:
@@ -706,6 +715,7 @@ function draw(){
   if(pred){var t=act({kind:pred.teacher_kind,angle:pred.teacher});if(t!==null)arrow(t,'#8b949e',150,3);
     var n=act({kind:pred.kind,angle:pred.angle});if(n!==null)arrow(n,'#58a6ff',190,4);}
   if(chosen){var q=act(chosen);if(q!==null)arrow(q,'#e3b341',120,3,[2,3]);}
+  else if(pred&&pred.saved_kind){var q2=act({kind:pred.saved_kind,angle:pred.saved});if(q2!==null)arrow(q2,'#e3b341',120,3,[2,3]);}
   c.fillStyle='#fff';c.beginPath();c.arc(256,256,4,0,7);c.fill();
 }
 function bars(){
@@ -726,9 +736,10 @@ function memOf(v){if(v=='A')return {rev:0,avoid:0};
   return {rev:1,avoid:autoAvoid}}                                  // Bearbeiten: Haken = gerade zurueckgesetzt, Seite von Karte 1 wird vermieden
 function mem(){return memOf(view)}
 function vlabel(v){var m=memOf(v);return v=='A'?'\u2460 ohne Haken':'\u2461 mit Haken ('+(m.avoid?(m.avoid<0?'links':'rechts')+' vermeiden':'keine Seite')+')'}
-function norm(r){return r.error?{probs:new Array(NB).fill(0),teacher:r.teacher,teacher_kind:r.teacher_kind,kind:'stopp',angle:null,noModel:true,error:r.error,own:r.own}:r}
+function norm(r){return r.error?{probs:new Array(NB).fill(0),teacher:r.teacher,teacher_kind:r.teacher_kind,kind:'stopp',angle:null,noModel:true,error:r.error,own:r.own,saved:r.saved,saved_kind:r.saved_kind}:r}
+function savedTxt(r){return r.saved_kind?'<div class="y" style="margin-top:2px">\u2713 von dir gespeichert: <b>'+name(r.saved_kind,r.saved)+'</b> <span class="g">(gilt ab dem n\u00e4chsten Training)</span></div>':''}
 function cardText(r){var tt=name(r.teacher_kind,r.teacher);
-  return r.error?(r.error+'<br>Lehrer: <b>'+tt+'</b>'):'Netz: <b class="b">'+name(r.kind,r.angle)+'</b> &middot; Lehrer: <b>'+tt+'</b> &middot; '+(r.free?'<span class="k">frei</span>':'<b style="color:#f85149">BLOCKIERT</b>')}
+  return savedTxt(r)+(r.error?(r.error+'<br>Lehrer: <b>'+tt+'</b>'):'Netz: <b class="b">'+name(r.kind,r.angle)+'</b> &middot; Lehrer: <b>'+tt+'</b> &middot; '+(r.free?'<span class="k">frei</span>':'<b style="color:#f85149">BLOCKIERT</b>'))}
 function setPred(v,r){
   r=norm(r);if(v=='A')predA=r;else predB=r;
   document.getElementById(v=='A'?'vAx':'vBx').innerHTML=cardText(r);
@@ -763,6 +774,7 @@ function saveText(){
   var b=document.getElementById('save');
   var vl=' f\u00fcr '+vlabel(view);
   if(chosen){b.innerHTML='Speichern'+vl+': <b>'+name(chosen.kind,chosen.angle)+(chosen.src=='N'?' (Netz)':' (deine Wahl)')+'</b>';}
+  else if(pred&&pred.saved_kind){b.innerHTML='Schon gespeichert'+vl+': <b>'+name(pred.saved_kind,pred.saved)+'</b> &ndash; nochmal speichern = Lehrer: <b>'+name(pred.teacher_kind,pred.teacher)+'</b>';}
   else if(pred&&pred.teacher_kind){b.innerHTML='Speichern'+vl+': <b>'+name(pred.teacher_kind,pred.teacher)+' (Lehrer)</b>';}
   else b.textContent='Als Beispiel speichern';
   b.className=chosen?'on':'';
@@ -800,8 +812,8 @@ document.getElementById('save').onclick=function(){freeze();
   var m=mem();post('/own',{img:Array.prototype.slice.call(img),goal:goal,kind:ch.kind,angle:ch.angle,rev:m.rev,avoid:m.avoid},function(r){
     if(r.error){document.getElementById('own').textContent='NICHT gespeichert: '+r.error;return;}
     document.getElementById('own').innerHTML='<span class="k">\u2713 gespeichert ('+what+', mit Spiegelbild)</span> &middot; Eigene Beispiele: '+r.own;
-    setChosen(null);});};
-document.getElementById('undo').onclick=function(){post('/own_undo',{},function(r){document.getElementById('own').textContent='letztes Beispiel entfernt \u00b7 Eigene Beispiele: '+r.own})};
+    setChosen(null);ask();});};
+document.getElementById('undo').onclick=function(){post('/own_undo',{},function(r){document.getElementById('own').textContent='letztes Beispiel entfernt \u00b7 Eigene Beispiele: '+r.own;ask()})};
 document.getElementById('train').onclick=function(){post('/train',{scenes:+document.getElementById('n').value,epochs:+document.getElementById('ep').value,cont:document.getElementById('cont').checked},function(r){
   if(r.started)poll();else document.getElementById('st').textContent=r.message||'nicht gestartet'})};
 document.getElementById('stop').onclick=function(){post('/stop',{},function(){})};
@@ -1436,11 +1448,15 @@ def make_handler(engine, trainer, own, mapper):
             else:
                 self._send({"error": "nicht gefunden"}, 404)
 
-        def _predict(self, img, goal, rev=0, avoid=0):
+        def _predict(self, img, goal, rev=0, avoid=0, saved=False):
             free = free_sets(img)
             tk = teacher_class(free, goal, None, rev, avoid)
             tkind, tang = action_of(tk)
             out = {"teacher": tang, "teacher_kind": tkind, "own": own.count()}
+            if saved:
+                sk = own.find(img, goal, rev, avoid)
+                if sk is not None:
+                    out["saved_kind"], out["saved"] = action_of(sk)
             if engine.model is None:
                 out["error"] = "Noch kein Modell - rechts auf Trainieren klicken"
                 return out
@@ -1456,7 +1472,7 @@ def make_handler(engine, trainer, own, mapper):
                 d = json.loads(self.rfile.read(n) or b"{}")
                 if self.path == "/predict":
                     img = np.array(d["img"], np.uint8).reshape(S, S)
-                    self._send(self._predict(img, float(d["goal"]), int(d.get("rev", 0)), int(d.get("avoid", 0))))
+                    self._send(self._predict(img, float(d["goal"]), int(d.get("rev", 0)), int(d.get("avoid", 0)), True))
                 elif self.path == "/scan":                       # echte Lidar-Daten: 360 Abstaende in m
                     rg = np.array([np.inf if v is None else v for v in d["ranges"]], float)
                     img = render(rg)
