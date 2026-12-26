@@ -577,6 +577,9 @@ canvas{background:#05080b;border:1px solid #1f2a36;cursor:crosshair;touch-action
 .ph{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid #1f2a36;cursor:grab;font-weight:600;user-select:none;touch-action:none}
 .ph .sp{flex:1}.ph button{margin:0;padding:1px 8px;font-size:13px}
 .pb{padding:10px 12px}
+.vc{border:1px solid #2b3a4a;border-radius:8px;padding:6px 10px;margin:6px 0;cursor:pointer}
+.vc.on{border-color:#58a6ff;background:#13202e}
+.vc .vt{font-weight:600}.vc .vx{font-size:16px;margin-top:2px}.vc label,.vc select{font-size:13px}
 header button{float:right;margin:-3px 0 0;padding:2px 10px;font-size:12px}
 button{background:#17212c;color:#cfd8e3;border:1px solid #2b3a4a;padding:6px 12px;border-radius:6px;cursor:pointer;margin:0 6px 6px 0}
 button:hover{background:#1f2e3d}button.on{background:#264b73;border-color:#58a6ff}
@@ -605,15 +608,18 @@ input[type=range]{width:100%;max-width:300px}
   <button id="clr">Leeren</button><button id="rnd">Zufallsszene</button>
   <div class="g" style="font-size:12px;margin-bottom:6px">Malen im Bild (Shift/Rechtsklick radiert). Nach &bdquo;Richtung zeigen&ldquo; ins Bild klicken (Auto-Mitte = Lidar), danach wieder malen.</div>
   <p>Zielrichtung: <b id="gv">0</b>&deg;<br><input id="goal" type="range" min="-180" max="180" value="0"></p>
-  <p id="res" style="font-size:16px"></p>
+  <div class="vc on" id="vA" data-v="A"><div class="vt">&#9312; OHNE Haken <span class="g" style="font-weight:400">&ndash; normale Fahrt</span> <span id="vAl" class="y"></span></div><div class="vx" id="vAx">&ndash;</div></div>
+  <div class="vc" id="vB" data-v="B"><div class="vt">&#9313; MIT Haken <span class="g" style="font-weight:400">&ndash; zweite Entscheidung, nach dem Zur&uuml;cksetzen</span> <span id="vBl" class="y"></span></div>
+    <div style="margin:3px 0"><label><input type="checkbox" id="gR"> f&auml;hrt gerade r&uuml;ckw&auml;rts</label>
+    &middot; nicht geklappt: <select id="gA"><option value="0">keine Seite</option><option value="-1">links</option><option value="1">rechts</option></select><span id="gl"></span></div>
+    <div class="vx" id="vBx">&ndash;</div></div>
+  <div class="g" style="font-size:12px">Klick auf eine Karte = du bearbeitest und speicherst f&uuml;r diese. Das Bild zeigt die Pfeile der gew&auml;hlten Karte.</div>
+  <p id="res" style="font-size:14px;margin:6px 0 0"></p>
   </div>
  </section>
  <section class="pn" data-id="bsp">
   <div class="ph"><span>&#8942;&#8942; Beispiel speichern</span><span class="sp"></span><button class="wb" title="breiter / schmaler">&harr;</button></div>
   <div class="pb">
-  <p style="margin:4px 0;font-size:13px" class="g">Merkzettel: <label><input type="checkbox" id="gR"> f&auml;hrt r&uuml;ckw&auml;rts</label>
-     &middot; nicht geklappt: <select id="gA"><option value="0">keine Seite</option><option value="-1">links</option><option value="1">rechts</option></select>
-     <span id="gl"></span></p>
   <p>Richtig ist: <button id="cT" class="on">Lehrer</button><button id="cN">Netz</button>
      Eigene Eingabe: <button id="mD">Richtung zeigen</button><button id="cZL">zur&uuml;ck nach hinten rechts</button><button id="cZR">zur&uuml;ck nach hinten links</button><button id="cS">Stopp</button> <span id="ch" class="y"></span></p>
   <button id="save">Als Beispiel speichern</button><button id="undo">R&uuml;ckg&auml;ngig</button>
@@ -712,23 +718,43 @@ function bars(){
 function post(u,o,cb){var x=new XMLHttpRequest();x.open('POST',u);x.setRequestHeader('Content-Type','application/json');
   x.onload=function(){try{cb(JSON.parse(x.responseText))}catch(e){}};x.send(JSON.stringify(o));}
 function name(kind,a){return kind=='vor'?(a+'&deg;'):(kind=='zl'?'zur&uuml;ck hinten rechts':(kind=='zr'?'zur&uuml;ck hinten links':'STOPP'))}
-function mem(){return {rev:document.getElementById('gR').checked?1:0,avoid:+document.getElementById('gA').value}}
-function ask(){var m=mem();post('/predict',{img:Array.prototype.slice.call(img),goal:goal,rev:m.rev,avoid:m.avoid},applyPred)}
-function applyPred(r){
-  {
-    pred=r.error?null:r;draw();bars();
-    var tt=name(r.teacher_kind,r.teacher);
-    document.getElementById('res').innerHTML=r.error?(r.error+'<br>Lehrer: <b>'+tt+'</b>'):
-      'Netz: <b class="b">'+name(r.kind,r.angle)+'</b> &middot; Lehrer: <b>'+tt+'</b> &middot; Richtung '+(r.free?'<span class="k">frei</span>':'<b style="color:#f85149">BLOCKIERT</b>');
-    document.getElementById('own').textContent='Eigene Beispiele: '+r.own;saveText();
-    if(r.error){pred={probs:new Array(NB).fill(0),teacher:r.teacher,teacher_kind:r.teacher_kind,kind:'stopp',angle:null,noModel:true};draw();}
-  }
+var view='A',predA=null,predB=null,lastA=0;
+function memOf(v){return v=='A'?{rev:0,avoid:0}:{rev:document.getElementById('gR').checked?1:0,avoid:+document.getElementById('gA').value}}
+function mem(){return memOf(view)}
+function vlabel(v){var m=memOf(v);return v=='A'?'\u2460 ohne Haken':'\u2461 mit Haken ('+(m.avoid?(m.avoid<0?'links':'rechts')+' nicht geklappt':'keine Seite')+(m.rev?', f\u00e4hrt r\u00fcckw\u00e4rts':'')+')'}
+function norm(r){return r.error?{probs:new Array(NB).fill(0),teacher:r.teacher,teacher_kind:r.teacher_kind,kind:'stopp',angle:null,noModel:true,error:r.error,own:r.own}:r}
+function cardText(r){var tt=name(r.teacher_kind,r.teacher);
+  return r.error?(r.error+'<br>Lehrer: <b>'+tt+'</b>'):'Netz: <b class="b">'+name(r.kind,r.angle)+'</b> &middot; Lehrer: <b>'+tt+'</b> &middot; '+(r.free?'<span class="k">frei</span>':'<b style="color:#f85149">BLOCKIERT</b>')}
+function setPred(v,r){
+  r=norm(r);if(v=='A')predA=r;else predB=r;
+  document.getElementById(v=='A'?'vAx':'vBx').innerHTML=cardText(r);
+  refresh();
+}
+function refresh(){
+  pred=view=='A'?predA:predB;
+  document.getElementById('vA').className='vc'+(view=='A'?' on':'');document.getElementById('vB').className='vc'+(view=='B'?' on':'');
+  document.getElementById('vBl').textContent=(live&&!frozen)?'\u2190 so entscheidet das Auto gerade':'';
+  var r=pred;if(r){document.getElementById('res').innerHTML='Du siehst: <b>'+vlabel(view)+'</b>';
+    if(r.own!==undefined)document.getElementById('own').textContent='Eigene Beispiele: '+r.own;}
+  draw();bars();saveText();
+}
+function setView(v){if(v==view)return;view=v;setChosen(null);refresh()}
+document.getElementById('vA').onclick=function(){setView('A')};
+document.getElementById('vB').onclick=function(e){setView('B')};
+function ask(){var im=Array.prototype.slice.call(img),a=memOf('A'),b=memOf('B');
+  post('/predict',{img:im,goal:goal,rev:a.rev,avoid:a.avoid},function(r){setPred('A',r)});
+  post('/predict',{img:im,goal:goal,rev:b.rev,avoid:b.avoid},function(r){setPred('B',r)})}
+function applyPred(r){          // Live: das Ergebnis gehoert zum Merkzettel (Karte 2); Karte 1 wird gelegentlich mitgefuehrt
+  setPred('B',r);
+  if(Date.now()-lastA>600){lastA=Date.now();var a=memOf('A');
+    post('/predict',{img:Array.prototype.slice.call(img),goal:goal,rev:a.rev,avoid:a.avoid},function(q){setPred('A',q)})}
 }
 function later(){clearTimeout(tmr);tmr=setTimeout(ask,70)}
 function saveText(){
   var b=document.getElementById('save');
-  if(chosen){b.innerHTML='Speichern: <b>'+name(chosen.kind,chosen.angle)+(chosen.src=='N'?' (Netz)':' (deine Wahl)')+'</b>';}
-  else if(pred&&pred.teacher_kind){b.innerHTML='Speichern: <b>'+name(pred.teacher_kind,pred.teacher)+' (Lehrer)</b>';}
+  var vl=' f\u00fcr '+vlabel(view);
+  if(chosen){b.innerHTML='Speichern'+vl+': <b>'+name(chosen.kind,chosen.angle)+(chosen.src=='N'?' (Netz)':' (deine Wahl)')+'</b>';}
+  else if(pred&&pred.teacher_kind){b.innerHTML='Speichern'+vl+': <b>'+name(pred.teacher_kind,pred.teacher)+' (Lehrer)</b>';}
   else b.textContent='Als Beispiel speichern';
   b.className=chosen?'on':'';
 }
@@ -750,7 +776,7 @@ cv.addEventListener('pointerup',function(){down=false});
 cv.addEventListener('contextmenu',function(e){e.preventDefault()});
 function setMode(m){mode=m;document.getElementById('mD').className=m=='D'?'on':'';cv.style.cursor=m=='D'?'pointer':'crosshair'}
 document.getElementById('mD').onclick=function(){setMode(mode=='D'?'P':'D')};
-document.getElementById('gR').onchange=document.getElementById('gA').onchange=function(){if(!live||frozen)later()};
+document.getElementById('gR').onchange=document.getElementById('gA').onchange=function(){if(view!='B'){view='B';setChosen(null)}if(!live||frozen)later();else refresh()};
 document.getElementById('goal').oninput=function(){goal=+this.value;document.getElementById('gv').textContent=goal;if(chosen)setChosen(null);draw();later()};
 document.getElementById('clr').onclick=function(){freeze();img.fill(0);setChosen(null);ask()};
 document.getElementById('rnd').onclick=function(){freeze();post('/scene',{},function(r){img=Uint8Array.from(r.img);setChosen(null);ask()})};
@@ -761,7 +787,7 @@ document.getElementById('cZR').onclick=function(){setMode('P');setChosen({kind:'
 document.getElementById('cS').onclick=function(){setMode('P');setChosen({kind:'stopp'},'E')};
 document.getElementById('save').onclick=function(){freeze();
   var ch=chosen||{kind:pred.teacher_kind,angle:pred.teacher,src:'L'};
-  var what=name(ch.kind,ch.angle)+' \u2013 '+(ch.src=='L'?'Lehrer':(ch.src=='N'?'Netz':'deine Wahl'));
+  var what=vlabel(view)+': '+name(ch.kind,ch.angle)+' \u2013 '+(ch.src=='L'?'Lehrer':(ch.src=='N'?'Netz':'deine Wahl'));
   var m=mem();post('/own',{img:Array.prototype.slice.call(img),goal:goal,kind:ch.kind,angle:ch.angle,rev:m.rev,avoid:m.avoid},function(r){
     if(r.error){document.getElementById('own').textContent='NICHT gespeichert: '+r.error;return;}
     document.getElementById('own').innerHTML='<span class="k">\u2713 gespeichert ('+what+', mit Spiegelbild)</span> &middot; Eigene Beispiele: '+r.own;
@@ -829,7 +855,7 @@ document.getElementById('wsb').onclick=function(){
     drawRadar(rg);
     var now=Date.now();if(inflight||now-lastSend<200)return;
     inflight=true;lastSend=now;
-    var m=mem();
+    var m=memOf('B');
     post('/scan',{ranges:rg,goal:goal,rev:m.rev,avoid:m.avoid},function(r){inflight=false;if(frozen||r.img===undefined)return;
       img=Uint8Array.from(r.img);setChosen(null);applyPred(r);memUpdate(r);
       netCmd=r.error?null:{kind:r.kind,angle:r.angle,free:r.free,time:Date.now()};});
