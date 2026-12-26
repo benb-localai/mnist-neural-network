@@ -569,15 +569,14 @@ PAGE = r"""<!doctype html><html lang="de"><meta charset="utf-8"><title>Lidar-Len
 <style>
 body{margin:0;background:#0b0e12;color:#cfd8e3;font:14px system-ui,sans-serif}
 header{padding:10px 16px;border-bottom:1px solid #1f2a36;font-weight:600}
-main{display:grid;grid-template-columns:repeat(auto-fill,minmax(400px,1fr));gap:14px;padding:16px;align-items:start}
+main{position:relative;min-height:300px;margin:0}
 canvas{background:#05080b;border:1px solid #1f2a36;cursor:crosshair;touch-action:none;max-width:100%;height:auto}
-.pn{background:#0e141b;border:1px solid #1f2a36;border-radius:8px;min-width:0}
-.pn.w2{grid-column:span 2}
-.ph{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid #1f2a36;cursor:grab;font-weight:600;user-select:none}
+.pn{position:absolute;box-sizing:border-box;width:420px;min-width:260px;max-width:100vw;resize:horizontal;overflow:auto;background:#0e141b;border:1px solid #1f2a36;border-radius:8px}
+.pn.drag{box-shadow:0 8px 28px rgba(0,0,0,.6);border-color:#58a6ff}
+.wb{display:none}
+.ph{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid #1f2a36;cursor:grab;font-weight:600;user-select:none;touch-action:none}
 .ph .sp{flex:1}.ph button{margin:0;padding:1px 8px;font-size:13px}
 .pb{padding:10px 12px}
-.pn.drag{opacity:.35}.pn.over{outline:2px dashed #58a6ff}
-@media(max-width:860px){.pn.w2{grid-column:span 1}}
 header button{float:right;margin:-3px 0 0;padding:2px 10px;font-size:12px}
 button{background:#17212c;color:#cfd8e3;border:1px solid #2b3a4a;padding:6px 12px;border-radius:6px;cursor:pointer;margin:0 6px 6px 0}
 button:hover{background:#1f2e3d}button.on{background:#264b73;border-color:#58a6ff}
@@ -589,7 +588,7 @@ input[type=range]{width:100%;max-width:300px}
 #lbl{display:flex;gap:1px;font-size:9px;color:#6b7785;width:100%;max-width:512px}#lbl span{flex:1;text-align:center;overflow:visible;white-space:nowrap}
 #st{white-space:pre-wrap;color:#8b949e;margin-top:6px}
 </style>
-<header>Lidar-Lenkung &ndash; Ausschnitt 1,5 m um den Lidar, oben = vorn <button id="lay0" title="Reihenfolge und Breiten zuruecksetzen">Layout zur&uuml;cksetzen</button></header>
+<header>Lidar-Lenkung &ndash; Ausschnitt 1,5 m um den Lidar, oben = vorn <button id="lay0" title="Alle Panels wieder automatisch anordnen">Layout zur&uuml;cksetzen</button></header>
 <main id="pm">
  <section class="pn" data-id="bild">
   <div class="ph"><span>&#8942;&#8942; Bild</span><span class="sp"></span><button class="wb" title="breiter / schmaler">&harr;</button></div>
@@ -978,29 +977,57 @@ function kpoll(){
   x.send();
 }
 setInterval(kpoll,300);
-// ---------------- Layout: Panels verschieben (am Kopf ziehen), breiter/schmaler, wird gemerkt ----------------
+// ---------------- Layout: jedes Panel frei verschiebbar (am Kopf ziehen), rastet buendig an Kanten ein, Breite ziehbar (Ecke unten rechts), wird gemerkt ----------------
 (function(){
-  var main=document.getElementById('pm'),KEY='lidar_layout',dragged=null;
-  var panels=[].slice.call(main.children);
-  function save(){var o={order:[].map.call(main.children,function(p){return p.dataset.id}),
-      wide:[].filter.call(main.children,function(p){return p.classList.contains('w2')}).map(function(p){return p.dataset.id})};
+  var main=document.getElementById('pm'),KEY='lidar_layout2',SNAP=12,zTop=1;
+  var panels=[].slice.call(main.children),G={};
+  try{G=JSON.parse(localStorage.getItem(KEY)||'{}')||{}}catch(e){G={}}
+  function save(){var o={};panels.forEach(function(p){o[p.dataset.id]={x:p.offsetLeft,y:p.offsetTop,w:p.offsetWidth,z:+p.style.zIndex||1}});
     try{localStorage.setItem(KEY,JSON.stringify(o))}catch(e){}}
-  try{var st=JSON.parse(localStorage.getItem(KEY)||'null');
-    if(st){(st.order||[]).forEach(function(id){var p=main.querySelector('[data-id="'+id+'"]');if(p)main.appendChild(p)});
-      panels.forEach(function(p){if((st.order||[]).indexOf(p.dataset.id)<0)main.appendChild(p)});
-      panels.forEach(function(p){p.classList.toggle('w2',(st.wide||[]).indexOf(p.dataset.id)>=0)});}}catch(e){}
-  function clear(){panels.forEach(function(p){p.classList.remove('over')})}
+  function fit(){var b=0;panels.forEach(function(p){b=Math.max(b,p.offsetTop+p.offsetHeight)});main.style.height=(b+40)+'px'}
+  function place(p,x,y){p.style.left=Math.max(0,x)+'px';p.style.top=Math.max(0,y)+'px'}
+  var fresh=[];
+  panels.forEach(function(p){var g=G[p.dataset.id];
+    if(g){p.style.width=Math.max(260,g.w||420)+'px';place(p,g.x,g.y);p.style.zIndex=g.z||1;zTop=Math.max(zTop,g.z||1)}else fresh.push(p)});
+  function packFresh(){                   // neue Panels: in die kuerzeste Spalte setzen (nur beim ersten Mal, nachdem die Inhalte ihre Hoehe haben)
+    var W=main.clientWidth||1200,cw=420+10,nc=Math.max(1,Math.floor(W/cw)),col=[];
+    for(var c=0;c<nc;c++)col.push(0);
+    panels.forEach(function(p){if(fresh.indexOf(p)<0){var c=Math.round(p.offsetLeft/cw);if(c>=0&&c<nc)col[c]=Math.max(col[c],p.offsetTop+p.offsetHeight+10)}});
+    fresh.forEach(function(p){var c=col.indexOf(Math.min.apply(null,col));p.style.width='420px';place(p,c*cw,col[c]);col[c]+=p.offsetHeight+10});
+    fit();save();
+  }
+  if(fresh.length){fresh.forEach(function(p){p.style.visibility='hidden'});
+    setTimeout(function(){packFresh();fresh.forEach(function(p){p.style.visibility=''})},900)}
+  fit();
+  function snap(p,x,y){
+    var w=p.offsetWidth,h=p.offsetHeight,MW=main.clientWidth,bx=null,by=null,dx=SNAP+1,dy=SNAP+1;
+    function tx(v){var d=Math.abs(v-x);if(d<dx){dx=d;bx=v}}
+    function ty(v){var d=Math.abs(v-y);if(d<dy){dy=d;by=v}}
+    tx(0);tx(MW-w);ty(0);
+    panels.forEach(function(o){if(o===p)return;
+      var ol=o.offsetLeft,ot=o.offsetTop,or=ol+o.offsetWidth,ob=ot+o.offsetHeight;
+      var vov=y<ob+SNAP&&y+h>ot-SNAP,hov=x<or+SNAP&&x+w>ol-SNAP;
+      if(vov){tx(or);tx(ol-w)}            // links/rechts buendig daneben
+      tx(ol);tx(or-w);                    // Kanten buendig ausrichten
+      if(hov){ty(ob);ty(ot-h)}            // buendig darunter/darueber
+      ty(ot);ty(ob-h);
+    });
+    return [bx===null?x:bx,by===null?y:by];
+  }
   panels.forEach(function(p){
-    var h=p.querySelector('.ph');h.draggable=true;
-    h.addEventListener('dragstart',function(e){dragged=p;p.classList.add('drag');e.dataTransfer.effectAllowed='move';
-      try{e.dataTransfer.setData('text/plain',p.dataset.id);e.dataTransfer.setDragImage(p,20,10)}catch(_){}});
-    h.addEventListener('dragend',function(){p.classList.remove('drag');clear();dragged=null;save()});
-    p.addEventListener('dragover',function(e){if(!dragged||dragged===p)return;e.preventDefault();clear();p.classList.add('over')});
-    p.addEventListener('drop',function(e){e.preventDefault();clear();if(!dragged||dragged===p)return;
-      var kids=[].slice.call(main.children);
-      if(kids.indexOf(dragged)<kids.indexOf(p))main.insertBefore(dragged,p.nextSibling);else main.insertBefore(dragged,p);save()});
-    p.querySelector('.wb').onclick=function(){p.classList.toggle('w2');save()};
+    var h=p.querySelector('.ph'),st=null;
+    p.addEventListener('pointerdown',function(){p.style.zIndex=++zTop});
+    h.addEventListener('pointerdown',function(e){
+      if(e.target.closest('button,input,select'))return;
+      st={px:e.clientX,py:e.clientY,x:p.offsetLeft,y:p.offsetTop};h.setPointerCapture(e.pointerId);p.classList.add('drag');e.preventDefault()});
+    h.addEventListener('pointermove',function(e){if(!st)return;
+      var x=Math.max(0,st.x+e.clientX-st.px),y=Math.max(0,st.y+e.clientY-st.py);
+      if(!e.altKey){var q=snap(p,x,y);x=q[0];y=q[1]}   // Alt gedrueckt = ohne Einrasten
+      place(p,x,y);fit()});
+    function end(){if(!st)return;st=null;p.classList.remove('drag');fit();save()}
+    h.addEventListener('pointerup',end);h.addEventListener('pointercancel',end);
   });
+  if(window.ResizeObserver){var t=null;new ResizeObserver(function(){fit();clearTimeout(t);t=setTimeout(save,400)}).observe(main);panels.forEach(function(p){new ResizeObserver(function(){fit();clearTimeout(t);t=setTimeout(save,400)}).observe(p)})}
   document.getElementById('lay0').onclick=function(){try{localStorage.removeItem(KEY)}catch(e){};location.reload()};
 })();
 // ---------------- Eingaben merken (Lenken selbst startet immer AUS) ----------------
