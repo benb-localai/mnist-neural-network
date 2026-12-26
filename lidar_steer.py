@@ -609,9 +609,8 @@ input[type=range]{width:100%;max-width:300px}
   <div class="g" style="font-size:12px;margin-bottom:6px">Malen im Bild (Shift/Rechtsklick radiert). Nach &bdquo;Richtung zeigen&ldquo; ins Bild klicken (Auto-Mitte = Lidar), danach wieder malen.</div>
   <p>Zielrichtung: <b id="gv">0</b>&deg;<br><input id="goal" type="range" min="-180" max="180" value="0"></p>
   <div class="vc on" id="vA" data-v="A"><div class="vt">&#9312; OHNE Haken <span class="g" style="font-weight:400">&ndash; normale Fahrt</span> <span id="vAl" class="y"></span></div><div class="vx" id="vAx">&ndash;</div></div>
-  <div class="vc" id="vB" data-v="B"><div class="vt">&#9313; MIT Haken <span class="g" style="font-weight:400">&ndash; zweite Entscheidung, nach dem Zur&uuml;cksetzen</span> <span id="vBl" class="y"></span></div>
-    <div style="margin:3px 0"><label><input type="checkbox" id="gR"> f&auml;hrt gerade r&uuml;ckw&auml;rts</label>
-    &middot; nicht geklappt: <select id="gA"><option value="0">keine Seite</option><option value="-1">links</option><option value="1">rechts</option></select><span id="gl"></span></div>
+  <div class="vc" id="vB" data-v="B"><div class="vt">&#9313; MIT Haken <span class="g" style="font-weight:400">&ndash; zweite Entscheidung, nach dem Zur&uuml;cksetzen (Seite von &#9312; wird vermieden)</span> <span id="vBl" class="y"></span></div>
+    <div class="g" id="vBs" style="font-size:12px"></div>
     <div class="vx" id="vBx">&ndash;</div></div>
   <div class="g" style="font-size:12px">Klick auf eine Karte = du bearbeitest und speicherst f&uuml;r diese. Das Bild zeigt die Pfeile der gew&auml;hlten Karte.</div>
   <p id="res" style="font-size:14px;margin:6px 0 0"></p>
@@ -620,6 +619,7 @@ input[type=range]{width:100%;max-width:300px}
  <section class="pn" data-id="bsp">
   <div class="ph"><span>&#8942;&#8942; Beispiel speichern</span><span class="sp"></span><button class="wb" title="breiter / schmaler">&harr;</button></div>
   <div class="pb">
+  <p style="margin:4px 0"><label style="font-size:15px"><input type="checkbox" id="gH"> <b>Haken</b></label> <span class="g">hier kann es zu Fehlverhalten kommen &ndash; zweite Entscheidung (nach dem Zur&uuml;cksetzen), die andere Seite wird probiert. Das Bild zeigt dann die Pfeile von &#9313;.</span></p>
   <p>Richtig ist: <button id="cT" class="on">Lehrer</button><button id="cN">Netz</button>
      Eigene Eingabe: <button id="mD">Richtung zeigen</button><button id="cZL">zur&uuml;ck nach hinten rechts</button><button id="cZR">zur&uuml;ck nach hinten links</button><button id="cS">Stopp</button> <span id="ch" class="y"></span></p>
   <button id="save">Als Beispiel speichern</button><button id="undo">R&uuml;ckg&auml;ngig</button>
@@ -719,9 +719,13 @@ function post(u,o,cb){var x=new XMLHttpRequest();x.open('POST',u);x.setRequestHe
   x.onload=function(){try{cb(JSON.parse(x.responseText))}catch(e){}};x.send(JSON.stringify(o));}
 function name(kind,a){return kind=='vor'?(a+'&deg;'):(kind=='zl'?'zur&uuml;ck hinten rechts':(kind=='zr'?'zur&uuml;ck hinten links':'STOPP'))}
 var view='A',predA=null,predB=null,lastA=0;
-function memOf(v){return v=='A'?{rev:0,avoid:0}:{rev:document.getElementById('gR').checked?1:0,avoid:+document.getElementById('gA').value}}
+var liveRev=0,liveAvoid=0,autoAvoid=0,chosenBy={A:null,B:null};
+function sideOf(r){return (r&&!r.error&&r.kind=='vor'&&Math.abs(r.angle)>=10)?(r.angle<0?-1:1):((r&&r.teacher_kind=='vor'&&Math.abs(r.teacher)>=10)?(r.teacher<0?-1:1):0)}
+function memOf(v){if(v=='A')return {rev:0,avoid:0};
+  if(live&&!frozen)return {rev:liveRev,avoid:liveAvoid};           // Live: der echte Merkzettel des Autos
+  return {rev:1,avoid:autoAvoid}}                                  // Bearbeiten: Haken = gerade zurueckgesetzt, Seite von Karte 1 wird vermieden
 function mem(){return memOf(view)}
-function vlabel(v){var m=memOf(v);return v=='A'?'\u2460 ohne Haken':'\u2461 mit Haken ('+(m.avoid?(m.avoid<0?'links':'rechts')+' nicht geklappt':'keine Seite')+(m.rev?', f\u00e4hrt r\u00fcckw\u00e4rts':'')+')'}
+function vlabel(v){var m=memOf(v);return v=='A'?'\u2460 ohne Haken':'\u2461 mit Haken ('+(m.avoid?(m.avoid<0?'links':'rechts')+' vermeiden':'keine Seite')+')'}
 function norm(r){return r.error?{probs:new Array(NB).fill(0),teacher:r.teacher,teacher_kind:r.teacher_kind,kind:'stopp',angle:null,noModel:true,error:r.error,own:r.own}:r}
 function cardText(r){var tt=name(r.teacher_kind,r.teacher);
   return r.error?(r.error+'<br>Lehrer: <b>'+tt+'</b>'):'Netz: <b class="b">'+name(r.kind,r.angle)+'</b> &middot; Lehrer: <b>'+tt+'</b> &middot; '+(r.free?'<span class="k">frei</span>':'<b style="color:#f85149">BLOCKIERT</b>')}
@@ -734,16 +738,21 @@ function refresh(){
   pred=view=='A'?predA:predB;
   document.getElementById('vA').className='vc'+(view=='A'?' on':'');document.getElementById('vB').className='vc'+(view=='B'?' on':'');
   document.getElementById('vBl').textContent=(live&&!frozen)?'\u2190 so entscheidet das Auto gerade':'';
+  var mb=memOf('B');document.getElementById('vBs').textContent=(live&&!frozen)?('Merkzettel des Autos: '+(mb.rev?'f\u00e4hrt r\u00fcckw\u00e4rts':'vorw\u00e4rts')+', '+(mb.avoid?(mb.avoid<0?'links':'rechts')+' hat nicht geklappt':'keine Seite gemerkt')):
+    (mb.avoid?('\u2460 lenkt nach '+(mb.avoid<0?'links':'rechts')+' \u2192 \u2461 vermeidet '+(mb.avoid<0?'links':'rechts')):'\u2460 lenkt (fast) geradeaus \u2192 keine Seite zu vermeiden');
+  document.getElementById('gH').checked=(view=='B');
   var r=pred;if(r){document.getElementById('res').innerHTML='Du siehst: <b>'+vlabel(view)+'</b>';
     if(r.own!==undefined)document.getElementById('own').textContent='Eigene Beispiele: '+r.own;}
   draw();bars();saveText();
 }
-function setView(v){if(v==view)return;view=v;setChosen(null);refresh()}
+function setView(v){if(v==view)return;chosenBy[view]=chosen;view=v;chosen=chosenBy[v]||null;uiChosen();refresh();if(!live||frozen)ask()}
 document.getElementById('vA').onclick=function(){setView('A')};
 document.getElementById('vB').onclick=function(e){setView('B')};
-function ask(){var im=Array.prototype.slice.call(img),a=memOf('A'),b=memOf('B');
-  post('/predict',{img:im,goal:goal,rev:a.rev,avoid:a.avoid},function(r){setPred('A',r)});
-  post('/predict',{img:im,goal:goal,rev:b.rev,avoid:b.avoid},function(r){setPred('B',r)})}
+document.getElementById('gH').onchange=function(){setView(this.checked?'B':'A')};
+function ask(){var im=Array.prototype.slice.call(img),a=memOf('A');
+  post('/predict',{img:im,goal:goal,rev:a.rev,avoid:a.avoid},function(r){setPred('A',r);
+    autoAvoid=sideOf(norm(r));var b=memOf('B');
+    post('/predict',{img:im,goal:goal,rev:b.rev,avoid:b.avoid},function(q){setPred('B',q)})})}
 function applyPred(r){          // Live: das Ergebnis gehoert zum Merkzettel (Karte 2); Karte 1 wird gelegentlich mitgefuehrt
   setPred('B',r);
   if(Date.now()-lastA>600){lastA=Date.now();var a=memOf('A');
@@ -758,7 +767,8 @@ function saveText(){
   else b.textContent='Als Beispiel speichern';
   b.className=chosen?'on':'';
 }
-function setChosen(ch,src){if(ch)freeze();chosen=ch;if(ch)ch.src=src;
+function setChosen(ch,src){if(ch)freeze();chosen=ch;if(ch){ch.src=src;chosenBy[view]=ch}else{chosenBy.A=chosenBy.B=null}uiChosen()}
+function uiChosen(){var ch=chosen,src=ch&&ch.src;
   document.getElementById('ch').textContent=ch?((src=='N'?'Netz: ':'gew\u00e4hlt: ')+name(ch.kind,ch.angle).replace(/&deg;/,'\u00b0').replace(/&uuml;/,'\u00fc')):'';
   document.getElementById('cT').className=ch?'':'on';document.getElementById('cN').className=src=='N'?'on':'';
   document.getElementById('mD').className=mode=='D'?'on':'';saveText();draw();}
@@ -776,7 +786,6 @@ cv.addEventListener('pointerup',function(){down=false});
 cv.addEventListener('contextmenu',function(e){e.preventDefault()});
 function setMode(m){mode=m;document.getElementById('mD').className=m=='D'?'on':'';cv.style.cursor=m=='D'?'pointer':'crosshair'}
 document.getElementById('mD').onclick=function(){setMode(mode=='D'?'P':'D')};
-document.getElementById('gR').onchange=document.getElementById('gA').onchange=function(){if(view!='B'){view='B';setChosen(null)}if(!live||frozen)later();else refresh()};
 document.getElementById('goal').oninput=function(){goal=+this.value;document.getElementById('gv').textContent=goal;if(chosen)setChosen(null);draw();later()};
 document.getElementById('clr').onclick=function(){freeze();img.fill(0);setChosen(null);ask()};
 document.getElementById('rnd').onclick=function(){freeze();post('/scene',{},function(r){img=Uint8Array.from(r.img);setChosen(null);ask()})};
@@ -836,7 +845,7 @@ function drawRadar(rg){
     RC.fillRect(cx+rg[i]*Math.sin(a)*SCR-1,cy-rg[i]*Math.cos(a)*SCR-1,3,3);}
   RC.strokeStyle='#58a6ff';RC.lineWidth=1.5;RC.beginPath();RC.arc(cx,cy,0.75*SCR,0,7);RC.stroke();RC.lineWidth=1;
 }
-function setFrozen(f){frozen=f;if(f&&typeof setArmed==='function'&&armed)setArmed(false,'Live-Bild eingefroren');var b=document.getElementById('frz');b.textContent=f?'Live fortsetzen':'Einfrieren';b.className=f?'on':'';}
+function setFrozen(f){frozen=f;if(f&&typeof setArmed==='function'&&armed)setArmed(false,'Live-Bild eingefroren');var b=document.getElementById('frz');b.textContent=f?'Live fortsetzen':'Einfrieren';b.className=f?'on':'';if(f&&typeof later==='function')later();}
 function freeze(){if(live&&!frozen)setFrozen(true)}
 function liveStatus(t){document.getElementById('lst').textContent=t}
 document.getElementById('wsb').onclick=function(){
@@ -890,15 +899,15 @@ function finishCal(){
 
 // ---- Merkzettel im Live-Betrieb: wird automatisch gefuehrt (rueckwaerts / welche Seite nicht geklappt hat)
 var lastBack=false,lastFwd=0,fwdN=0;
-function setAvoid(a){document.getElementById('gA').value=String(a)}
-function memReset(){lastBack=false;lastFwd=0;fwdN=0;document.getElementById('gR').checked=false;setAvoid(0)}
+function setAvoid(a){liveAvoid=a}
+function memReset(){lastBack=false;lastFwd=0;fwdN=0;liveRev=0;setAvoid(0)}
 function memUpdate(r){
   if(r.error)return;
   var back=(r.kind=='zl'||r.kind=='zr');
   if(back){if(!lastBack&&Math.abs(lastFwd)>=10)setAvoid(lastFwd<0?-1:1);fwdN=0;}   // Richtung vor dem Stillstand = hat nicht geklappt
   else if(r.kind=='vor'){lastFwd=r.angle;fwdN++;if(fwdN>=25)setAvoid(0);}           // ca. 5 s vorwaerts ohne Probleme: vergessen
   else fwdN=0;
-  lastBack=back;document.getElementById('gR').checked=back;
+  lastBack=back;liveRev=back?1:0;
 }
 // ---------------- Auto lenken (sendet nur bei "Lenken: AN") ----------------
 var mws=null,armed=false,netCmd=null,smS=0,MID=['ml','mr','mang','moff','msm','mcs'];
