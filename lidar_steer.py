@@ -233,12 +233,15 @@ def side_room(f, r):
     return float(min(right.min() if len(right) else 1.0, 1.0) - min(left.min() if len(left) else 1.0, 1.0))
 
 
+REV_EXTRA = 0.25      # beim Rueckwaertsfahren muss vorne so viel MEHR Platz sein, bevor er wieder vorwaerts darf (frueher 0.15 = kuerzer zurueck)
+
+
 def free_sets(img, p=None):
     """(frei vorwaerts [37], frei rueckwaerts, Abstandswunsch-Sperre vorwaerts [37], Platz rechts minus links)."""
     p = p or PARAMS
     f, r = points(img)
     nb = _blocked(f, r, p["margin_f"], p["half_w"])
-    wide = _blocked(f, r, p["margin_f"] + 0.15, p["half_w"] + 0.10)
+    wide = _blocked(f, r, p["margin_f"] + REV_EXTRA, p["half_w"] + 0.10)
     return ~nb[:NF], bool(~nb[NF]), wide[:NF], side_room(f, r)
 
 
@@ -299,7 +302,7 @@ def fit_teacher(X, Y):
             fr = []
             for f, r in pts:
                 nb = _blocked(f, r, mf, hw)
-                wide = _blocked(f, r, mf + 0.15, hw + 0.10)
+                wide = _blocked(f, r, mf + REV_EXTRA, hw + 0.10)
                 fr.append((~nb[:NF], bool(~nb[NF]), wide[:NF], side_room(f, r)))
             for w in (0.0, 15.0, 30.0, 60.0):
                 p = {"margin_f": mf, "half_w": hw, "w_clear": w}
