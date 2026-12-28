@@ -1574,32 +1574,70 @@ def _submap(kfs, idxs, poses):
 
 
 def _optimize(P0, edges):
-    """Pose-Graph: P0 (n,3) = (x, y, a) mit a = pi/2 - th; edges = (i, j, z(3), sig_t, sig_a). Knoten 0 bleibt fest."""
-    from scipy.optimize import least_squares
-    from scipy.sparse import lil_matrix
+    """Pose-Graph (nur numpy): P0 (n,3) = (x, y, a) mit a = pi/2 - th; edges = (i, j, z(3), sig_t, sig_a). Knoten 0 bleibt fest.
+    Levenberg-Marquardt mit robuster Gewichtung (falsche Schleifen zaehlen weniger)."""
     n, E = len(P0), len(edges)
     I = np.array([e[0] for e in edges])
     J = np.array([e[1] for e in edges])
     Z = np.array([e[2] for e in edges])
     st = np.array([e[3] for e in edges])
     sa = np.array([e[4] for e in edges])
+    FS = 2.0                                                      # ab ca. 2 Sigma wird ein Widerspruch weniger beachtet
 
-    def res(v):
-        P = np.vstack([P0[:1], v.reshape(-1, 3)])
+    def resid(P):
         d = P[J, :2] - P[I, :2]
         c, s = np.cos(P[I, 2]), np.sin(P[I, 2])
-        return np.concatenate([(c * d[:, 0] + s * d[:, 1] - Z[:, 0]) / st, (-s * d[:, 0] + c * d[:, 1] - Z[:, 1]) / st,
-                               _wr(P[J, 2] - P[I, 2] - Z[:, 2]) / sa])
-    S = lil_matrix((3 * E, 3 * (n - 1)), dtype=int)
-    for k in range(E):
-        for node in (I[k], J[k]):
-            if node >= 1:
-                for r in (k, E + k, 2 * E + k):
-                    S[r, 3 * (node - 1):3 * (node - 1) + 3] = 1
-    sol = least_squares(res, P0[1:].ravel(), jac_sparsity=S, loss="soft_l1", f_scale=2.0, method="trf", max_nfev=80, x_scale=1.0)
-    P = np.vstack([P0[:1], sol.x.reshape(-1, 3)])
-    r = res(sol.x).reshape(3, E)
-    return P, np.sqrt(r[0] ** 2 + r[1] ** 2 + r[2] ** 2)
+        tx, ty = c * d[:, 0] + s * d[:, 1], -s * d[:, 0] + c * d[:, 1]
+        return np.stack([(tx - Z[:, 0]) / st, (ty - Z[:, 1]) / st, _wr(P[J, 2] - P[I, 2] - Z[:, 2]) / sa]), tx, ty, c, s
+
+    def cost(r):
+        z = (r / FS) ** 2
+        return float(np.sum(2 * FS * FS * (np.sqrt(1 + z) - 1)))
+
+    P = P0.copy()
+    lam = 1e-3
+    r, tx, ty, c, s = resid(P)
+    cur = cost(r)
+    cols = lambda k: slice(3 * (k - 1), 3 * (k - 1) + 3)           # noqa: E731
+    for _ in range(40):
+        # Normalgleichungen kantenweise aufbauen (kein grosses Jacobi-Feld im Speicher)
+        N = 3 * (n - 1)
+        A = np.zeros((N, N))
+        g = np.zeros(N)
+        for k in range(E):
+            i, j = I[k], J[k]
+            ci, si = c[k], s[k]
+            idx = np.concatenate([np.arange(3 * (i - 1), 3 * i) if i >= 1 else np.array([], int),
+                                  np.arange(3 * (j - 1), 3 * j) if j >= 1 else np.array([], int)])
+            rows = (
+                (np.array([-ci, -si, ty[k], ci, si, 0.0]), st[k], r[0, k]),
+                (np.array([si, -ci, -tx[k], -si, ci, 0.0]), st[k], r[1, k]),
+                (np.array([0.0, 0.0, -1.0, 0.0, 0.0, 1.0]), sa[k], r[2, k]),
+            )
+            sel = np.concatenate([np.arange(3) if i >= 1 else np.array([], int), np.arange(3, 6) if j >= 1 else np.array([], int)])
+            for row, sg, rv in rows:
+                jr = row[sel] / sg
+                wq = 1.0 / np.sqrt(1 + (rv / FS) ** 2)
+                A[np.ix_(idx, idx)] += wq * np.outer(jr, jr)
+                g[idx] += wq * rv * jr
+        step_ok = False
+        for _ in range(8):
+            try:
+                dv = -np.linalg.solve(A + lam * np.diag(np.diag(A) + 1e-9), g)
+            except np.linalg.LinAlgError:
+                lam *= 10
+                continue
+            Pn = P.copy()
+            Pn[1:] += dv.reshape(-1, 3)
+            rn, txn, tyn, cn, sn = resid(Pn)
+            cn_ = cost(rn)
+            if cn_ < cur:
+                P, r, tx, ty, c, s, cur, lam, step_ok = Pn, rn, txn, tyn, cn, sn, cn_, max(lam / 3, 1e-7), True
+                break
+            lam *= 4
+        if not step_ok or np.max(np.abs(dv)) < 1e-5:
+            break
+    return P, np.sqrt((r ** 2).sum(0))
 
 
 class Atlas:
