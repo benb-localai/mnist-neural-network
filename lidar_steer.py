@@ -708,6 +708,18 @@ input[type=range]{width:100%;max-width:300px}
    Nach &Auml;ndern von &bdquo;Front kalibrieren&ldquo; oder &bdquo;links/rechts tauschen&ldquo; die Karte leeren.</div>
   </div>
  </section>
+
+ <section class="pn" data-id="atlas">
+  <div class="ph"><span>&#8942;&#8942; Feste Karte</span><span class="sp"></span><button class="wb" title="breiter / schmaler">&harr;</button></div>
+  <div class="pb">
+   <div class="g" style="font-size:12px;margin-bottom:6px">Eine Fahrt aufnehmen, <b>einmal</b> gemeinsam ausrichten (Schleifen schlie&szlig;en die Drift) und die Karte einfrieren. Danach wird nur noch geortet &ndash; die Karte &auml;ndert sich nie. Der Startpunkt der Aufnahme ist (0|0), z.&nbsp;B. die Station.</div>
+   <p style="margin:0 0 6px"><b>1.</b> <button id="arec">&#9679; Aufnahme starten</button> <span class="g">Auto am Startpunkt hinstellen, langsam fahren, Orte mehrfach wieder besuchen, Karte aktiv lassen.</span></p>
+   <p style="margin:0 0 6px"><b>2.</b> <button id="abuild">Karte bauen</button><button id="astop">Abbrechen</button> <span class="g">dauert je nach L&auml;nge Sekunden bis Minuten</span></p>
+   <div style="background:#1b2230;border-radius:4px;height:8px;margin:2px 0 6px"><div id="aprog" style="background:#58a6ff;height:8px;width:0;border-radius:4px"></div></div>
+   <p style="margin:0 0 6px"><b>3.</b> <button id="ause">Feste Karte benutzen</button><button id="astart">Auto steht am Startpunkt</button><button id="alive">Zur&uuml;ck zur Live-Karte (leer)</button></p>
+   <div id="ast">&ndash;</div>
+  </div>
+ </section>
 </main>
 <script>
 var BF=__BF__,BB=__BB__,BH=__BH__,S=64,SC=8,NF=__NF__,NB=NF+4,BACK=NF,STOP=NF+1,BL=NF+2,BR=NF+3,PX=512/1.5;
@@ -1045,9 +1057,10 @@ window.addEventListener('beforeunload',function(){if(armed)msend(0,0)});
 
 // ---------------- Karte & Ortung (laeuft auf dem Server in eigenem Thread, nie im Weg des Lenkens) ----------------
 var mapPend=false,lastMapSend=0,mapSt=null,mapImg=null,mapRev=-1,mapRg=null;
+var atlasRec=false;
 function mapSend(rg){
   mapRg=rg;
-  if(!document.getElementById('kon').checked||mapPend||Date.now()-lastMapSend<120)return;
+  if((!document.getElementById('kon').checked&&!atlasRec)||mapPend||Date.now()-lastMapSend<120)return;
   lastMapSend=Date.now();mapPend=true;
   var x=new XMLHttpRequest();x.open('POST','/map_scan');x.timeout=2000;x.setRequestHeader('Content-Type','application/json');
   x.onloadend=function(){mapPend=false};x.send(JSON.stringify({ranges:rg}));
@@ -1055,6 +1068,24 @@ function mapSend(rg){
 function mapCmd(c){var x=new XMLHttpRequest();x.open('POST','/map_cmd');x.setRequestHeader('Content-Type','application/json');x.send(JSON.stringify({cmd:c}))}
 document.getElementById('kon').onchange=function(){mapCmd(this.checked?'on':'off')};
 document.getElementById('kre').onclick=function(){mapCmd('reloc')};
+function atlasCmd(c,cb){var x=new XMLHttpRequest();x.open('POST','/atlas_cmd');x.setRequestHeader('Content-Type','application/json');x.onload=function(){try{atlasShow(JSON.parse(x.responseText))}catch(e){}if(cb)cb()};x.send(JSON.stringify({cmd:c}))}
+function atlasShow(a){atlasRec=!!a.rec;
+  var b=document.getElementById('arec');b.innerHTML=a.rec?'&#9632; Aufnahme beenden':'&#9679; Aufnahme starten';b.style.color=a.rec?'#f85149':'';
+  document.getElementById('abuild').disabled=a.rec||a.building||a.n<40;document.getElementById('arec').disabled=a.building;
+  document.getElementById('astop').disabled=!a.building;document.getElementById('ause').disabled=!a.has_map||a.building;
+  document.getElementById('aprog').style.width=Math.round((a.progress||0)*100)+'%';
+  var i=a.info||{},t='<b>'+a.state+'</b>';
+  if(i.kf)t+='<br><span class="g">'+i.kf+' Schl\u00fcsselbilder aus '+i.scans+' Scans \u00b7 Fahrt '+i.path+' m \u00b7 Schleifen '+i.loops+' (aussortiert '+i.dropped+') \u00b7 Widerspruch an den Schleifen '+i.gap_before+' \u2192 '+i.gap_after+' cm \u00b7 '+i.sec+' s'+((i.notes&&i.notes.length)?' \u00b7 '+i.notes.join('; '):'')+'</span>';
+  if(a.frozen)t+='<br><span class="k">FESTE KARTE ist aktiv &ndash; sie wird nicht mehr ver\u00e4ndert.</span>';
+  document.getElementById('ast').innerHTML=t}
+function apoll(){var x=new XMLHttpRequest();x.open('GET','/atlas_state');x.timeout=1500;x.onload=function(){try{atlasShow(JSON.parse(x.responseText))}catch(e){}};x.send()}
+document.getElementById('arec').onclick=function(){atlasCmd(atlasRec?'rec_off':'rec_on')};
+document.getElementById('abuild').onclick=function(){atlasCmd('build')};
+document.getElementById('astop').onclick=function(){atlasCmd('stop')};
+document.getElementById('ause').onclick=function(){if(confirm('Feste Karte laden? Die Live-Karte wird dadurch ersetzt.'))atlasCmd('use')};
+document.getElementById('astart').onclick=function(){mapCmd('start')};
+document.getElementById('alive').onclick=function(){if(confirm('Zur Live-Karte wechseln? Sie beginnt leer. Die feste Karte bleibt gespeichert.'))atlasCmd('live')};
+setInterval(apoll,700);apoll();
 document.getElementById('ksv').onclick=function(){mapCmd('save')};
 document.getElementById('kld').onclick=function(){if(confirm('Gespeicherte Karte laden? Die aktuelle Karte wird ersetzt.'))mapCmd('load')};
 document.getElementById('kcl').onclick=function(){if(confirm('Karte leeren und neu beginnen?'))mapCmd('clear')};
@@ -1083,7 +1114,7 @@ function kpoll(){
   x.onload=function(){try{mapSt=JSON.parse(x.responseText)}catch(e){return}
     var st=mapSt;notePose(st);checkProgress();
     if(st.img&&st.img.rev!==mapRev){mapRev=st.img.rev;var im=new Image();im.onload=function(){mapImg=im;kdraw()};im.src='/map.png?r='+mapRev}
-    document.getElementById('kst').innerHTML='<b>'+st.state+'</b>'+(st.pose?' &middot; x '+st.pose[0].toFixed(2)+' m, y '+st.pose[1].toFixed(2)+' m, '+st.pose[2].toFixed(0)+'&deg;':'')
+    document.getElementById('kst').innerHTML=(st.frozen?'<span class="k">FESTE KARTE</span> ':'')+'<b>'+st.state+'</b>'+(st.pose?' &middot; x '+st.pose[0].toFixed(2)+' m, y '+st.pose[1].toFixed(2)+' m, '+st.pose[2].toFixed(0)+'&deg;':'')
       +'<br><span class="g">G&uuml;te '+Math.round(st.q*100)+' % &middot; '+st.hz.toFixed(1)+' Scans/s &middot; '+st.ms.toFixed(0)+' ms pro Scan &middot; Scans '+st.n+(st.saved?' &middot; Karte gespeichert vorhanden':'')+'</span>';
     kdraw();};
   x.send();
@@ -1208,6 +1239,7 @@ class Mapper:
             self.Lf = np.zeros((n, n), np.float32)          # scharfes Feld (fein)
             self.Lc = np.zeros((n, n), np.float32)          # weiches Feld (grob / global)
             self.pose = None
+            self.frozen = False                             # True: feste Karte, wird nie veraendert
             self.state = "wartet auf Scans"
             self.q, self.rev, self.nscan, self.lost = 0.0, 0, 0, 0
             self.ms, self.hz, self.ambig = 0.0, 0.0, False
@@ -1363,10 +1395,29 @@ class Mapper:
             self.reset()
         elif cmd == "reloc":
             self.pose, self.state, self.lost = None, "ortet neu ...", 0
+        elif cmd == "start":                                        # Auto steht am (0|0) der Karte, z. B. an der Station
+            self.pose, self.lost, self.state = (0.0, 0.0, 0.0), 0, "Start gesetzt"
         elif cmd == "on":
             self.on = True
         elif cmd == "off":
             self.on, self.state = False, "Karte pausiert"
+        elif cmd == "atlas_use":
+            try:
+                d = np.load(ATLAS_PATH)
+            except Exception as e:                                  # noqa: BLE001
+                self.state = f"feste Karte nicht lesbar: {e}"
+                return
+            with self.lock:
+                self.H, self.F = d["H"].astype(np.float32) / 40.0, d["F"].astype(bool)
+                self.ox, self.oy = float(d["meta"][0]), float(d["meta"][1])
+                self._rebuild()
+                self.pose, self.trail, self.lost, self.frozen = None, [], 0, True
+                self.rev += 1
+                self.state = "feste Karte geladen - Position wird gesucht"
+        elif cmd == "save" and self.frozen:
+            self.state = "feste Karte: nichts zu speichern (sie bleibt unveraendert)"
+        elif cmd == "load" and self.frozen:
+            self.state = "feste Karte aktiv - erst \"Live-Karte\" waehlen"
         elif cmd == "save":
             with self.lock:
                 if os.path.exists(MAP_PATH):
@@ -1420,7 +1471,7 @@ class Mapper:
         with self.lock:
             H, maps = self.H, (self.Lf, self.Lc, self.ox, self.oy)
         if self.pose is None:
-            if not (H > 0.5).any():                             # leere Karte: hier beginnt sie
+            if not (H > 0.5).any() and not self.frozen:         # leere Karte: hier beginnt sie
                 self.pose = (0.0, 0.0, 0.0)
                 self._update(pf, pr, self.pose)
                 self.q, self.state = 1.0, "Karte beginnt"
@@ -1443,9 +1494,9 @@ class Mapper:
                 self.pose = None                                # naechster Scan: globale Suche
             return
         self.lost, self.pose = 0, p
-        if self.state in ("unsicher", "geortet", "Karte beginnt", "ortet ...") or self.state.startswith("Position"):
+        if self.state in ("unsicher", "geortet", "Karte beginnt", "ortet ...", "Start gesetzt") or self.state.startswith("Position"):
             self.state = "folgt"
-        if q >= 0.35:
+        if q >= 0.35 and not self.frozen:
             self._update(pf, pr, p)
         if not self.trail or np.hypot(p[0] - self.trail[-1][0], p[1] - self.trail[-1][1]) > 0.05:
             self.trail = (self.trail + [(float(p[0]), float(p[1]))])[-500:]
@@ -1465,7 +1516,7 @@ class Mapper:
                 self._geo = {"x0": self.ox + c0 * self.RES, "ytop": self.oy + r1 * self.RES, "w": int(c1 - c0), "h": int(r1 - r0), "res": self.RES}
                 self._png_rev, self._png_t = self.rev, time.time()
             return {"state": self.state, "pose": None if self.pose is None else [float(self.pose[0]), float(self.pose[1]), float(np.rad2deg(self.pose[2]))],
-                    "q": self.q, "ms": self.ms, "hz": self.hz, "n": self.nscan, "ambig": self.ambig, "on": self.on,
+                    "q": self.q, "ms": self.ms, "hz": self.hz, "n": self.nscan, "ambig": self.ambig, "on": self.on, "frozen": self.frozen,
                     "img": None if self._png is None else dict(self._geo, rev=self._png_rev),
                     "trail": [(round(a, 2), round(b, 2)) for a, b in self.trail[-300:]], "saved": os.path.exists(MAP_PATH)}
 
@@ -1473,8 +1524,284 @@ class Mapper:
         return self._png
 
 
+
+# ----------------------------------------------------------------- Feste Karte (Aufnahme -> einmal bauen -> nur lesen)
+REC_PATH = os.path.join(HERE, "lidar_rec.npz")          # Rohaufnahme der Fahrt (alle Scans)
+ATLAS_PATH = os.path.join(HERE, "lidar_atlas.npz")      # fertige, feste Karte
+
+
+def _wr(a):
+    return (a + np.pi) % (2 * np.pi) - np.pi
+
+
+def _rel(pi, pj):
+    """Pose pj (x, y, th) im Rahmen von pi -> (vor/seitlich-Verschiebung, Drehung); th laeuft im Uhrzeigersinn ab Norden."""
+    ai, aj = np.pi / 2 - pi[2], np.pi / 2 - pj[2]
+    c, s = np.cos(ai), np.sin(ai)
+    dx, dy = pj[0] - pi[0], pj[1] - pi[1]
+    return np.array([c * dx + s * dy, -s * dx + c * dy, _wr(aj - ai)])
+
+
+def _fields(H):
+    b1 = _blur(np.clip(H, 0, 3) / 3.0)
+    return np.clip(b1 * 2.5, 0, 1).astype(np.float32), np.clip(_blur(_blur(b1)) * 4.0, 0, 1).astype(np.float32)
+
+
+class _Match:
+    """Die Scan-Abgleich-Werkzeuge des Mappers, ohne dessen Thread und Karte."""
+    RES, MAXR = Mapper.RES, Mapper.MAXR
+    _world = staticmethod(Mapper._world)
+    _points, _score, _search, _refine, _inliers = Mapper._points, Mapper._score, Mapper._search, Mapper._refine, Mapper._inliers
+
+
+_M = _Match()
+
+
+def _submap(kfs, idxs, poses):
+    xs, ys = [], []
+    for k in idxs:
+        wx, wy = _M._world(kfs[k][0], kfs[k][1], *poses[k])
+        xs.append(wx)
+        ys.append(wy)
+    ax, ay = np.concatenate(xs), np.concatenate(ys)
+    ox, oy = ax.min() - 0.6, ay.min() - 0.6
+    nx, ny = int((ax.max() - ox) / _M.RES) + 14, int((ay.max() - oy) / _M.RES) + 14
+    H = np.zeros((ny, nx), np.float32)
+    for wx, wy in zip(xs, ys):
+        H[np.floor((wy - oy) / _M.RES).astype(int), np.floor((wx - ox) / _M.RES).astype(int)] += 1.0     # je Scan max. 1 je Zelle
+    Lf, Lc = _fields(np.minimum(H, 5.0))
+    return Lf, Lc, ox, oy
+
+
+def _optimize(P0, edges):
+    """Pose-Graph: P0 (n,3) = (x, y, a) mit a = pi/2 - th; edges = (i, j, z(3), sig_t, sig_a). Knoten 0 bleibt fest."""
+    from scipy.optimize import least_squares
+    from scipy.sparse import lil_matrix
+    n, E = len(P0), len(edges)
+    I = np.array([e[0] for e in edges])
+    J = np.array([e[1] for e in edges])
+    Z = np.array([e[2] for e in edges])
+    st = np.array([e[3] for e in edges])
+    sa = np.array([e[4] for e in edges])
+
+    def res(v):
+        P = np.vstack([P0[:1], v.reshape(-1, 3)])
+        d = P[J, :2] - P[I, :2]
+        c, s = np.cos(P[I, 2]), np.sin(P[I, 2])
+        return np.concatenate([(c * d[:, 0] + s * d[:, 1] - Z[:, 0]) / st, (-s * d[:, 0] + c * d[:, 1] - Z[:, 1]) / st,
+                               _wr(P[J, 2] - P[I, 2] - Z[:, 2]) / sa])
+    S = lil_matrix((3 * E, 3 * (n - 1)), dtype=int)
+    for k in range(E):
+        for node in (I[k], J[k]):
+            if node >= 1:
+                for r in (k, E + k, 2 * E + k):
+                    S[r, 3 * (node - 1):3 * (node - 1) + 3] = 1
+    sol = least_squares(res, P0[1:].ravel(), jac_sparsity=S, loss="soft_l1", f_scale=2.0, method="trf", max_nfev=80, x_scale=1.0)
+    P = np.vstack([P0[:1], sol.x.reshape(-1, 3)])
+    r = res(sol.x).reshape(3, E)
+    return P, np.sqrt(r[0] ** 2 + r[1] ** 2 + r[2] ** 2)
+
+
+class Atlas:
+    """Aufnahme einer Fahrt (alle Scans) und einmaliges Bauen einer festen Karte: Scans werden gemeinsam
+    ausgerichtet, Schleifen (Orte, an die das Auto zurueckkommt) schliessen die Drift, danach wird die Karte
+    eingefroren. Der Mapper benutzt sie nur noch zum Orten und aendert sie nie."""
+
+    def __init__(self, mapper):
+        self.mapper, self.lock = mapper, threading.Lock()
+        self.rec, self.scans, self.state, self.progress, self.building, self.info = False, [], "keine Aufnahme", 0.0, False, {}
+        self.stop = False
+        try:
+            d = np.load(REC_PATH)
+            self.scans = [r for r in d["R"]]
+            self.state = f"Aufnahme vorhanden: {len(self.scans)} Scans"
+        except Exception:
+            pass
+
+    def add(self, ranges):
+        if not self.rec or ranges is None or len(ranges) != 360:
+            return
+        with self.lock:
+            if len(self.scans) < 12000:
+                self.scans.append(np.array([np.nan if v is None else v for v in ranges], np.float32))
+                self.state = f"Aufnahme laeuft: {len(self.scans)} Scans"
+
+    def command(self, cmd):
+        if cmd == "rec_on":
+            if self.building:
+                return
+            with self.lock:
+                self.scans, self.rec, self.info = [], True, {}
+                self.state = "Aufnahme laeuft: 0 Scans"
+        elif cmd == "rec_off":
+            with self.lock:
+                self.rec = False
+                n = len(self.scans)
+                if n:
+                    np.savez_compressed(REC_PATH, R=np.array(self.scans, np.float32))
+                self.state = f"Aufnahme beendet: {n} Scans gespeichert"
+        elif cmd == "build":
+            if self.building:
+                return
+            self.rec = False
+            threading.Thread(target=self._build_safe, daemon=True).start()
+        elif cmd == "stop":
+            self.stop = True
+        elif cmd == "use":
+            if not os.path.exists(ATLAS_PATH):
+                self.state = "noch keine feste Karte gebaut"
+                return
+            self.mapper.command("atlas_use")
+        elif cmd == "live":
+            self.mapper.command("clear")
+
+    def snapshot(self):
+        with self.lock:
+            return {"rec": self.rec, "n": len(self.scans), "state": self.state, "progress": self.progress, "building": self.building,
+                    "info": self.info, "has_map": os.path.exists(ATLAS_PATH), "frozen": self.mapper.frozen}
+
+    def _set(self, state, progress=None):
+        self.state = state
+        if progress is not None:
+            self.progress = progress
+
+    def _build_safe(self):
+        self.building, self.stop, self.progress = True, False, 0.0
+        try:
+            self._build()
+        except Exception as e:                                  # noqa: BLE001
+            self.state = f"Fehler beim Bauen: {e}"
+        self.building = False
+
+    # ---- Bauen
+    def _build(self):
+        with self.lock:
+            raw = [r.copy() for r in self.scans]
+        if len(raw) < 40:
+            self.state = "zu wenig Scans (mindestens 40, besser ein paar Hundert)"
+            return
+        t0 = time.time()
+        kfs, P, notes = [], [], []                              # kfs: (pf, pr, scan-Nr), P: Pose (x, y, th)
+        maps, last, lost, br = None, (0.0, 0.0, 0.0), 0, None
+        qs = []
+        # 1. Fahrt Scan fuer Scan verfolgen (gegen die letzten Bilder), Schluesselbilder alle 15 cm / 8 Grad
+        for i, r in enumerate(raw):
+            if self.stop:
+                self._set("abgebrochen")
+                return
+            pts = _M._points([None if np.isnan(v) else float(v) for v in r])
+            if pts is None or len(pts[0]) < 30:
+                continue
+            pf, pr = pts
+            if not kfs:
+                kfs.append((pf, pr, i))
+                P.append(last)
+                maps = _submap(kfs, [0], P)
+                continue
+            p, q = _M._refine(maps, pf, pr, last, 0.20, np.deg2rad(12))
+            if q < 0.25:
+                lost += 1
+                if lost >= 25:
+                    notes.append(f"Verfolgung riss bei Scan {i} ab - es wird nur bis dahin gebaut")
+                    break
+                continue
+            lost, last = 0, p
+            qs.append(q)
+            if np.hypot(p[0] - P[-1][0], p[1] - P[-1][1]) > 0.15 or abs(wrap(np.rad2deg(p[2] - P[-1][2]))) > 8:
+                kfs.append((pf, pr, i))
+                P.append(p)
+                maps = _submap(kfs, list(range(max(0, len(kfs) - 8), len(kfs))), P)
+            if i % 20 == 0:
+                self._set(f"1/3 Fahrt verfolgen: Scan {i}/{len(raw)}", 0.45 * i / len(raw))
+        n = len(kfs)
+        if n < 10:
+            self.state = "Fahrt zu kurz oder Verfolgung gescheitert (zu wenig Schluesselbilder)"
+            return
+        Po = [tuple(p) for p in P]
+        cum = np.concatenate([[0.0], np.cumsum([np.hypot(Po[k][0] - Po[k - 1][0], Po[k][1] - Po[k - 1][1]) for k in range(1, n)])])
+        edges = [(k - 1, k, _rel(Po[k - 1], Po[k]), 0.04, 0.015) for k in range(1, n)]
+        # 2. Schleifen suchen: Orte, an die das Auto spaeter zurueckkommt
+        loops, skip = [], -1
+        for i in range(8, n):
+            if self.stop:
+                self._set("abgebrochen")
+                return
+            if i < skip:
+                continue
+            cand = [j for j in range(i) if cum[i] - cum[j] > 4.0 and np.hypot(Po[i][0] - Po[j][0], Po[i][1] - Po[j][1]) < 0.9]
+            if not cand:
+                continue
+            cand.sort(key=lambda j: np.hypot(Po[i][0] - Po[j][0], Po[i][1] - Po[j][1]))
+            pick = []
+            for j in cand:
+                if all(abs(j - c) > 6 for c in pick):
+                    pick.append(j)
+                if len(pick) >= 2:
+                    break
+            for j in pick:
+                sm = _submap(kfs, list(range(max(0, j - 3), min(n, j + 4))), Po)
+                p, q = _M._refine(sm, kfs[i][0], kfs[i][1], Po[i], 0.5, np.deg2rad(20))
+                if q >= 0.65:
+                    edges.append((j, i, _rel(Po[j], p), 0.06, 0.03))
+                    loops.append((j, i, q))
+                    skip = i + 3
+            if i % 5 == 0:
+                self._set(f"2/3 Schleifen suchen: {i}/{n} Bilder, gefunden {len(loops)}", 0.45 + 0.35 * i / n)
+        # 3. alles gemeinsam ausrichten, falsche Schleifen aussortieren, Karte zeichnen
+        self._set("3/3 gemeinsam ausrichten ...", 0.82)
+        P0 = np.array([[p[0], p[1], np.pi / 2 - p[2]] for p in Po])
+        Pa, r = _optimize(P0, edges)
+        bad = [k for k in range(n - 1, len(edges)) if r[k] > 5.0]
+        if bad:
+            keep = [e for k, e in enumerate(edges) if k not in bad]
+            Pa, r = _optimize(Pa, keep)
+        Pf = [(float(a[0]), float(a[1]), float(np.pi / 2 - a[2])) for a in Pa]
+        loop_e = [e for k, e in enumerate(edges) if k >= n - 1 and k not in bad]
+
+        def gap(poses):                                          # mittlerer Widerspruch der Schleifen in cm
+            return float(np.mean([np.hypot(*(_rel(poses[e[0]], poses[e[1]])[:2] - e[2][:2])) for e in loop_e])) * 100 if loop_e else 0.0
+        gap0, gap1 = gap(Po), gap(Pf)
+        self._set("3/3 Karte zeichnen ...", 0.92)
+        H1, F1, ox, oy = self._render(kfs, Pf, True)
+        Hf = np.where(H1 >= 2, np.minimum(H1, 5.0), 0).astype(np.float32)             # Einzeltreffer fliegen raus
+        np.savez_compressed(ATLAS_PATH, H=np.round(Hf * 40).astype(np.uint8), F=F1, meta=np.array([ox, oy, _M.RES]))
+        path = float(cum[-1])
+        self.info = {"kf": n, "scans": len(raw), "loops": len(loops), "dropped": len(bad), "path": round(path, 1),
+                     "gap_before": round(gap0, 1), "gap_after": round(gap1, 1), "sec": round(time.time() - t0), "notes": notes}
+        self.dbg = {"idx": [k[2] for k in kfs], "odo": Po, "opt": Pf, "loops": loops}
+        self._set(f"Karte gebaut: {n} Bilder, {path:.1f} m Fahrt, {len(loops) - len(bad)} Schleifen geschlossen"
+                  f" - Widerspruch an den Schleifen {gap0:.0f} cm -> {gap1:.0f} cm - jetzt \"Feste Karte benutzen\"", 1.0)
+
+    @staticmethod
+    def _render(kfs, poses, carve):
+        xs, ys = [], []
+        for k, p in zip(kfs, poses):
+            wx, wy = _M._world(k[0], k[1], *p)
+            xs.append(wx)
+            ys.append(wy)
+        ax, ay = np.concatenate(xs), np.concatenate(ys)
+        ox, oy = ax.min() - 1.0, ay.min() - 1.0
+        nx, ny = int((ax.max() + 1.0 - ox) / _M.RES) + 2, int((ay.max() + 1.0 - oy) / _M.RES) + 2
+        if carve:                                                # auch die Frei-Sicht soll innerhalb der Karte liegen
+            ox, oy = ox - 4.0, oy - 4.0
+            nx, ny = nx + 160, ny + 160
+        H = np.zeros((ny, nx), np.float32)
+        F = np.zeros((ny, nx), bool)
+        t = np.arange(0.15, _M.MAXR, _M.RES)
+        for k, p, wx, wy in zip(kfs, poses, xs, ys):
+            H[np.floor((wy - oy) / _M.RES).astype(int), np.floor((wx - ox) / _M.RES).astype(int)] += 1.0
+            if carve:
+                d = np.hypot(k[0], k[1])
+                m = t[None, :] < (d - 0.06)[:, None]
+                fx, fy = _M._world((k[0] / d)[:, None] * t[None], (k[1] / d)[:, None] * t[None], *p)
+                jx, jy = np.floor((fx[m] - ox) / _M.RES).astype(int), np.floor((fy[m] - oy) / _M.RES).astype(int)
+                ok = (jx >= 0) & (jx < nx) & (jy >= 0) & (jy < ny)
+                F[jy[ok], jx[ok]] = True
+        return H, F, ox, oy
+
+
 # ----------------------------------------------------------------- Server
-def make_handler(engine, trainer, own, mapper):
+def make_handler(engine, trainer, own, mapper, atlas):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -1492,6 +1819,8 @@ def make_handler(engine, trainer, own, mapper):
                 self._send(PAGE.replace("__NF__", str(NF)).replace("__BF__", str(BODY_F)).replace("__BB__", str(BODY_B)).replace("__BH__", str(BODY_H)), ctype="text/html")
             elif self.path == "/map_state":
                 self._send(mapper.snapshot())
+            elif self.path == "/atlas_state":
+                self._send(atlas.snapshot())
             elif self.path.startswith("/map.png"):
                 body = mapper.png()
                 if body is None:
@@ -1545,10 +1874,16 @@ def make_handler(engine, trainer, own, mapper):
                     out["img"] = img.flatten().tolist()
                     self._send(out)
                 elif self.path == "/map_scan":                   # Scan fuer die Karte: wird nur abgelegt, nie gewartet
+                    atlas.add(d.get("ranges"))
                     mapper.feed(d.get("ranges"))
                     self._send({"ok": True})
+                elif self.path == "/atlas_cmd":
+                    if d.get("cmd") not in ("rec_on", "rec_off", "build", "stop", "use", "live"):
+                        raise ValueError("unbekannter Befehl")
+                    atlas.command(d["cmd"])
+                    self._send(atlas.snapshot())
                 elif self.path == "/map_cmd":
-                    if d.get("cmd") not in ("clear", "reloc", "save", "load", "on", "off"):
+                    if d.get("cmd") not in ("clear", "reloc", "save", "load", "on", "off", "start"):
                         raise ValueError("unbekannter Befehl")
                     mapper.command(d["cmd"])
                     self._send({"ok": True})
@@ -1606,7 +1941,8 @@ def main():
     load_params()
     engine, own = Engine(), Own()
     trainer = Trainer(engine, own)
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(engine, trainer, own, Mapper()))
+    mp = Mapper()
+    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(engine, trainer, own, mp, Atlas(mp)))
     url = f"http://127.0.0.1:{a.port}/"
     print("Lidar-Lenkung:", url, "(Strg+C beendet)")
     if not a.no_browser:

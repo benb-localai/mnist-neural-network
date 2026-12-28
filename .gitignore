@@ -13,3 +13,6 @@ lidar_steer*.keras.meta.json
 lidar_own.npz
 lidar_map*.npz
 lidar_own_alt.npz
+lidar_rec.npz
+lidar_atlas.npz
+lidar_atlas_alt.npz
