@@ -294,6 +294,17 @@ def class_free(free, k):
     return bool(free[1]) if k in (BACK, BL, BR, BG) else True
 
 
+def usable_class(free, p, k):
+    """Waehlt das Netz eine Richtung, die gerade nicht frei ist, faehrt das Auto stattdessen die naechste freie Richtung
+    (hoechstens 30 Grad daneben). Sonst bleibt es bei der Netz-Wahl (= kein Gas). Gibt (Klasse, geaendert) zurueck."""
+    if class_free(free, k) or k >= NF:
+        return k, False
+    cand = [j for j in range(NF) if free[0][j] and abs(FWD[j] - FWD[k]) <= 30]
+    if not cand:
+        return k, False
+    return min(cand, key=lambda j: (abs(FWD[j] - FWD[k]), -p[j])), True
+
+
 def goal_from(x):
     """Zielrichtung (Grad) aus dem Zielstrahl-Kanal eines gespeicherten Bildes."""
     ys, xs = np.nonzero(x[..., 1])
@@ -939,7 +950,10 @@ document.getElementById('wsb').onclick=function(){
     var m=memOf('B');
     post('/scan',{ranges:rg,goal:goal,rev:m.rev,avoid:m.avoid},function(r){inflight=false;if(frozen||r.img===undefined)return;
       img=Uint8Array.from(r.img);setChosen(null);applyPred(r);memUpdate(r);
-      netCmd=r.error?null:{kind:r.kind,angle:r.angle,free:r.free,time:Date.now()};});
+      netCmd=r.error?null:{kind:r.use_kind,angle:r.use_angle,free:r.use_free,note:r.use_note||'',time:Date.now()};
+      if(netCmd){if(!netCmd.free&&netCmd.kind!=='stopp'){if(!blockedSince)blockedSince=Date.now();
+          if(Date.now()-blockedSince>2000&&r.teacher_kind&&r.teacher_kind!=='stopp'){netCmd={kind:r.teacher_kind,angle:r.teacher,free:true,note:'Netz seit 2 s blockiert -> Lehrer-Wahl',time:Date.now()}}}
+        else blockedSince=0}});
   };
 };
 document.getElementById('frz').onclick=function(){setFrozen(!frozen)};
@@ -1017,7 +1031,7 @@ function memUpdate(r){
   lastBack=back;
 }
 // ---------------- Auto lenken (sendet nur bei "Lenken: AN") ----------------
-var mws=null,armed=false,netCmd=null,smS=0,MID=['ml','mr','mang','moff','msm','mcs'];
+var blockedSince=0,mws=null,armed=false,netCmd=null,smS=0,MID=['ml','mr','mang','moff','msm','mcs'];
 function mnum(id,d){var v=parseFloat(document.getElementById(id).value);return isFinite(v)?v:d}
 function mclamp(v,a,b){return Math.max(a,Math.min(b,v))}
 try{MID.forEach(function(i){var v=localStorage.getItem('m_'+i);if(v!==null)document.getElementById(i).value=v});}catch(e){}
@@ -1058,6 +1072,7 @@ function mtick(){
   }
   var a=mclamp(mnum('msm',0.5),0,0.9);smS=a*smS+(1-a)*target;
   if(t<0&&Math.abs(smS-target)>40){t=0;txt+=' | Lenkung noch nicht eingeschlagen';}   // erst gegenlenken, dann rueckwaerts
+  if(netCmd&&netCmd.note)txt+=' | '+netCmd.note;
   var s=Math.round(mclamp(smS,-255,255));
   noteGas(t!==0);
   msend(t,s);
@@ -1922,6 +1937,10 @@ def make_handler(engine, trainer, own, mapper, atlas):
             k = int(np.argmax(p))
             kind, ang = action_of(k)
             out.update({"probs": [float(v) for v in p], "kind": kind, "angle": ang, "free": class_free(free, k)})
+            ku, changed = usable_class(free, p, k)           # was das Auto wirklich ausfuehrt (Karte zeigt weiter die reine Netz-Wahl)
+            ukind, uang = action_of(ku)
+            out.update({"use_kind": ukind, "use_angle": uang, "use_free": class_free(free, ku),
+                        "use_note": (f"Netz {ang:+.0f}\u00b0 blockiert -> naechste freie Richtung {uang:+.0f}\u00b0" if changed else "")})
             return out
 
         def do_POST(self):
