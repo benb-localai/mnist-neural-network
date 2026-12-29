@@ -54,7 +54,8 @@ FWD = np.arange(-90, 91, 5)                        # Lenkrichtungen vorwaerts
 NF = len(FWD)                                      # 37
 BACK, STOP = NF, NF + 1                            # BACK (37) ist unbenutzt, bleibt nur damit alte Beispiele gueltig sind
 BL, BR = NF + 2, NF + 3                            # zurueck, Front schwenkt nach links / rechts (Gegenlenken)
-NB = NF + 4                                        # 41 Klassen
+BG = NF + 4                                        # zurueck GERADE (Lenkung mittig), z. B. in engen Sackgassen
+NB = NF + 5                                        # 42 Klassen
 CA = np.deg2rad(FWD)
 ANG = np.deg2rad(np.arange(360))
 DIR = np.stack([np.cos(ANG), np.sin(ANG)], 1)      # (vorn, rechts)
@@ -72,13 +73,15 @@ def action_of(k):
         return "zl", None
     if k == BR:
         return "zr", None
+    if k == BG:
+        return "zg", None
     return "stopp", None
 
 
 def mirror_class(k):
     if k < NF:
         return NF - 1 - k
-    return {BL: BR, BR: BL}.get(k, k)
+    return {BL: BR, BR: BL}.get(k, k)             # BG ist symmetrisch
 
 
 # ----------------------------------------------------------------- Szenen / Bild
@@ -237,20 +240,29 @@ def side_room(f, r):
 REV_EXTRA = 0.25      # beim Rueckwaertsfahren muss vorne so viel MEHR Platz sein, bevor er wieder vorwaerts darf (frueher 0.15 = kuerzer zurueck)
 
 
+SWING = 0.15        # so weit schwenkt die Front beim Rueckwaerts-Gegenlenken seitlich aus (m)
+
+
+def swing_blocked(f, r):
+    """(links, rechts): ist neben dem vorderen Teil des Autos im Schwenkbereich etwas? Dann darf die Front dorthin nicht ausschwenken."""
+    zone = (f > -0.05) & (f < BODY_F + 0.12) & ~in_body(f, r, 0.02)
+    return bool((zone & (r < -BODY_H) & (r > -(BODY_H + SWING))).any()), bool((zone & (r > BODY_H) & (r < BODY_H + SWING)).any())
+
+
 def free_sets(img, p=None):
     """(frei vorwaerts [37], frei rueckwaerts, Abstandswunsch-Sperre vorwaerts [37], Platz rechts minus links)."""
     p = p or PARAMS
     f, r = points(img)
     nb = _blocked(f, r, p["margin_f"], p["half_w"])
     wide = _blocked(f, r, p["margin_f"] + REV_EXTRA, p["half_w"])
-    return ~nb[:NF], bool(~nb[NF]), wide[:NF], side_room(f, r)
+    return ~nb[:NF], bool(~nb[NF]), wide[:NF], side_room(f, r), swing_blocked(f, r)
 
 
 def teacher_class(free, goal, p=None, rev=0, avoid=0):
     """rev: faehrt gerade rueckwaerts (dann erst vorwaerts, wenn vorn mit mehr Reserve frei ist).
     avoid: -1/+1 = diese Seite hat eben nicht geklappt (Richtungen dorthin kosten 90 Grad extra, Rueckwaertsschwenk zur anderen Seite)."""
     p = p or PARAMS
-    ff, fb, soft, side = free
+    ff, fb, soft, side, swing = free
     ok = ff & ~soft if (rev and fb) else ff                # Hysterese: beim Zurueckfahren muss vorn mehr Platz sein
     if ok.any():
         cost = np.abs(wrap(FWD - goal)).astype(float) + p["w_clear"] * soft
@@ -262,17 +274,24 @@ def teacher_class(free, goal, p=None, rev=0, avoid=0):
         return int(np.argmin(cost))
     if fb:                                                # Sackgasse, hinten frei: zurueck und gegenlenken,
         if avoid:                                         # Front schwenkt zur Seite, die nicht probiert wurde,
-            return BR if avoid < 0 else BL
-        if abs(side) < 0.02:                              # sonst zur Seite mit mehr Platz
-            side = goal
-        return BR if side > 0 else BL
+            want, cand = (BR if avoid < 0 else BL), 1
+        else:                                             # sonst zur Seite mit mehr Platz
+            if abs(side) < 0.02:
+                side = goal
+            want, cand = (BR if side > 0 else BL), 2
+        other = BL if want == BR else BR
+        okc = {BL: not swing[0], BR: not swing[1]}        # Schwenk nur, wenn dort neben der Front Platz ist
+        for c in ([want, other] if cand == 2 else [want]):
+            if okc[c]:
+                return c
+        return BG                                         # kein Platz zum Ausschwenken: einfach gerade zurueck
     return STOP
 
 
 def class_free(free, k):
     if k < NF:
         return bool(free[0][k])
-    return bool(free[1]) if k in (BACK, BL, BR) else True
+    return bool(free[1]) if k in (BACK, BL, BR, BG) else True
 
 
 def goal_from(x):
@@ -644,7 +663,7 @@ input[type=range]{width:100%;max-width:300px}
   <div class="pb">
   <p style="margin:4px 0"><label style="font-size:15px"><input type="checkbox" id="gH"> <b>Haken</b></label> <span class="g">das Auto kommt nicht weiter (steht oder pendelt) &ndash; zweite Entscheidung, die andere Seite wird probiert. Beim Fahren setzt die Karte den Haken selbst. Das Bild zeigt dann die Pfeile von &#9313;.</span></p>
   <p>Richtig ist: <button id="cT" class="on">Lehrer</button><button id="cN">Netz</button>
-     Eigene Eingabe: <button id="mD">Richtung zeigen</button><button id="cZL">zur&uuml;ck nach hinten rechts</button><button id="cZR">zur&uuml;ck nach hinten links</button><button id="cS">Stopp</button> <span id="ch" class="y"></span></p>
+     Eigene Eingabe: <button id="mD">Richtung zeigen</button><button id="cZL">zur&uuml;ck nach hinten rechts</button><button id="cZR">zur&uuml;ck nach hinten links</button><button id="cZG">zur&uuml;ck gerade</button><button id="cS">Stopp</button> <span id="ch" class="y"></span></p>
   <button id="save">Als Beispiel speichern</button><button id="undo">R&uuml;ckg&auml;ngig</button> <button id="ownclr" title="l&ouml;scht alle eigenen Beispiele und setzt den Lehrer auf Standard zur&uuml;ck (Sicherung bleibt)">Alle eigenen Beispiele l&ouml;schen</button>
   <div class="g" style="font-size:12px;margin-top:2px">Die Auswahl oben z&auml;hlt erst nach &bdquo;Speichern&ldquo;.</div>
   <div id="own" class="g" style="margin-top:4px"></div>
@@ -722,7 +741,7 @@ input[type=range]{width:100%;max-width:300px}
  </section>
 </main>
 <script>
-var BF=__BF__,BB=__BB__,BH=__BH__,S=64,SC=8,NF=__NF__,NB=NF+4,BACK=NF,STOP=NF+1,BL=NF+2,BR=NF+3,PX=512/1.5;
+var BF=__BF__,BB=__BB__,BH=__BH__,S=64,SC=8,NF=__NF__,NB=NF+5,BACK=NF,STOP=NF+1,BL=NF+2,BR=NF+3,BG=NF+4,PX=512/1.5;
 var img=new Uint8Array(S*S),goal=0,pred=null,tmr=null,mode='P',chosen=null;
 var cv=document.getElementById('cv'),c=cv.getContext('2d');
 function fa(k){return -90+5*k}
@@ -739,7 +758,7 @@ function draw(){
   function arrow(a,col,len,w,dash){var r=a*Math.PI/180,x=256+Math.sin(r)*len,y=256-Math.cos(r)*len;
     c.strokeStyle=col;c.lineWidth=w;c.setLineDash(dash||[]);c.beginPath();c.moveTo(256,256);c.lineTo(x,y);c.stroke();c.setLineDash([]);
     c.beginPath();c.arc(x,y,4,0,7);c.fillStyle=col;c.fill();}
-  function act(a){if(!a)return;if(a.kind=='vor')return a.angle;if(a.kind=='zl')return 150;if(a.kind=='zr')return 210;return null}
+  function act(a){if(!a)return;if(a.kind=='vor')return a.angle;if(a.kind=='zl')return 150;if(a.kind=='zr')return 210;if(a.kind=='zg')return 180;return null}
   arrow(goal,'#ffa657',250,1,[4,4]);
   if(pred){var t=act({kind:pred.teacher_kind,angle:pred.teacher});if(t!==null)arrow(t,'#8b949e',150,3);
     var n=act({kind:pred.kind,angle:pred.angle});if(n!==null)arrow(n,'#58a6ff',190,4);}
@@ -750,13 +769,13 @@ function draw(){
 function bars(){
   var b=document.getElementById('bars'),l=document.getElementById('lbl');
   if(!b.children.length){for(var k=0;k<NB;k++){b.appendChild(document.createElement('div'));var s=document.createElement('span');
-    s.textContent=k<NF?((k%6==0)?fa(k):''):(k==STOP?'stop':(k==BL?'hR':(k==BR?'hL':'')));l.appendChild(s);}}
+    s.textContent=k<NF?((k%6==0)?fa(k):''):(k==STOP?'stop':(k==BL?'hR':(k==BR?'hL':(k==BG?'hG':''))));l.appendChild(s);}}
   var mx=pred?Math.max.apply(null,pred.probs):0;
   for(var k=0;k<NB;k++){var d=b.children[k];d.style.height=(pred?pred.probs[k]*70:0)+'px';d.className=(pred&&pred.probs[k]==mx)?'top':'';}
 }
 function post(u,o,cb){var x=new XMLHttpRequest();x.open('POST',u);x.setRequestHeader('Content-Type','application/json');
   x.onload=function(){try{cb(JSON.parse(x.responseText))}catch(e){}};x.send(JSON.stringify(o));}
-function name(kind,a){return kind=='vor'?(a+'&deg;'):(kind=='zl'?'zur&uuml;ck hinten rechts':(kind=='zr'?'zur&uuml;ck hinten links':'STOPP'))}
+function name(kind,a){return kind=='vor'?(a+'&deg;'):(kind=='zl'?'zur&uuml;ck hinten rechts':(kind=='zr'?'zur&uuml;ck hinten links':(kind=='zg'?'zur&uuml;ck gerade':'STOPP')))}
 var view='A',predA=null,predB=null,lastA=0;
 var liveRev=0,liveAvoid=0,autoAvoid=0,chosenBy={A:null,B:null};
 function sideOne(k,a){return k=='zl'?-1:(k=='zr'?1:((k=='vor'&&a!==null&&Math.abs(a)>=10)?(a<0?-1:1):0))}
@@ -835,6 +854,7 @@ document.getElementById('cT').onclick=function(){setMode('P');setChosen(null)};
 document.getElementById('cN').onclick=function(){if(pred&&pred.kind&&!pred.noModel){setMode('P');setChosen({kind:pred.kind,angle:pred.angle},'N')}};
 document.getElementById('cZL').onclick=function(){setMode('P');setChosen({kind:'zl'},'E')};
 document.getElementById('cZR').onclick=function(){setMode('P');setChosen({kind:'zr'},'E')};
+document.getElementById('cZG').onclick=function(){setMode('P');setChosen({kind:'zg'},'E')};
 document.getElementById('cS').onclick=function(){setMode('P');setChosen({kind:'stopp'},'E')};
 document.getElementById('save').onclick=function(){freeze();
   var ch=chosen||{kind:pred.teacher_kind,angle:pred.teacher,src:'L'};
@@ -990,8 +1010,8 @@ function checkProgress(){
 function memReset(){lastBack=false;lastBackKind='';lastFwd=0;hook=false;hookWhy='';hookAvoid=0;hookP=null;posH=[];gasH=[];liveRev=0;liveAvoid=0}
 function memUpdate(r){
   if(r.error)return;
-  var back=(r.kind=='zl'||r.kind=='zr');
-  if(back){lastBackKind=r.kind;lastBackT=hkNow()}
+  var back=(r.kind=='zl'||r.kind=='zr'||r.kind=='zg');
+  if(r.kind=='zl'||r.kind=='zr'){lastBackKind=r.kind;lastBackT=hkNow()}
   else if(r.kind=='vor')lastFwd=r.angle;
   if(lastBack&&!back&&hook){hookAvoid=(lastBackKind=='zl')?-1:1;syncMem()}   // Rueckwaertsfahrt beendet: naechstes Mal andere Seite
   lastBack=back;
@@ -1021,6 +1041,12 @@ function mtick(){
     target=(left?mnum('mr',160):mnum('ml',-160))*cs+mnum('moff',0);
     t=(netCmd.free&&rv>0)?-rv:0;
     txt='Netz: zurueck nach hinten '+(left?'rechts':'links')+' (Front schwenkt '+(left?'links':'rechts')+')'+(rv>0&&!netCmd.free?' | hinten nicht frei - kein Gas':'');
+  }
+  else if(netCmd.kind==='zg'){                          // rueckwaerts gerade: Lenkung mittig
+    var rv2=mclamp(mnum('mrev',0),0,60);
+    target=mnum('moff',0);
+    t=(netCmd.free&&rv2>0)?-rv2:0;
+    txt='Netz: zurueck gerade'+(rv2>0&&!netCmd.free?' | hinten nicht frei - kein Gas':'');
   }
   else if(netCmd.kind!=='vor'){txt='Netz sagt Stopp';}
   else{
@@ -1938,6 +1964,8 @@ def make_handler(engine, trainer, own, mapper, atlas):
                         k = BL
                     elif kind == "zr":
                         k = BR
+                    elif kind == "zg":
+                        k = BG
                     elif kind in ("zurueck", "stopp"):
                         k = STOP
                     else:
