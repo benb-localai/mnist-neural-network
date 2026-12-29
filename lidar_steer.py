@@ -323,7 +323,7 @@ def fit_teacher(X, Y):
             for f, r in pts:
                 nb = _blocked(f, r, mf, hw)
                 wide = _blocked(f, r, mf + REV_EXTRA, hw)
-                fr.append((~nb[:NF], bool(~nb[NF]), wide[:NF], side_room(f, r)))
+                fr.append((~nb[:NF], bool(~nb[NF]), wide[:NF], side_room(f, r), swing_blocked(f, r)))
             for w in (0.0, 15.0, 30.0, 60.0):
                 p = {"margin_f": mf, "half_w": hw, "w_clear": w}
                 ok = sum(teacher_class(fr[i], goals[i], p, *mems[i]) == Y[i] for i in range(len(X))) / len(X)
