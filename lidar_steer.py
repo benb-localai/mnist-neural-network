@@ -952,7 +952,7 @@ document.getElementById('wsb').onclick=function(){
       img=Uint8Array.from(r.img);setChosen(null);applyPred(r);memUpdate(r);
       netCmd=r.error?null:{kind:r.use_kind,angle:r.use_angle,free:r.use_free,note:r.use_note||'',time:Date.now()};
       if(netCmd){if(!netCmd.free&&netCmd.kind!=='stopp'){if(!blockedSince)blockedSince=Date.now();
-          if(Date.now()-blockedSince>2000&&r.teacher_kind&&r.teacher_kind!=='stopp'){netCmd={kind:r.teacher_kind,angle:r.teacher,free:true,note:'Netz seit 2 s blockiert -> Lehrer-Wahl',time:Date.now()}}}
+          if(Date.now()-blockedSince>1500&&r.plain_kind==='vor'){netCmd={kind:'vor',angle:r.plain,free:true,note:'Netz seit 1,5 s blockiert -> Lehrer (ohne Haken)',time:Date.now()}}}
         else blockedSince=0}});
   };
 };
@@ -985,7 +985,7 @@ function finishCal(){
 
 // ---- Haken im Live-Betrieb: "kommt nicht weiter" wird aus der Karten-Position erkannt (nicht vom Netz geraten)
 var HK_STILL_S=1.5,HK_STILL_M=0.03,HK_PEND_S=9,HK_PEND_DIAG=0.7,HK_FREE_M=1.0,HK_MAX_S=60;
-var hook=false,hookWhy='',hookAvoid=0,hookT=0,hookP=null,posH=[],gasH=[],lastBack=false,lastBackKind='',lastBackT=0,lastFwd=0,lastKind='';
+var hook=false,hookWhy='',hookAvoid=0,hookT=0,hookP=null,posH=[],gasH=[],lastBack=false,lastBackKind='',lastBackT=0,lastBackEnd=0,lastFwd=0,lastKind='';
 function hkNow(){return Date.now()}
 function noteGas(on){var n=hkNow();gasH.push([n,on?1:0]);while(gasH.length&&gasH[0][0]<n-15000)gasH.shift()}
 function notePose(st){var n=hkNow();
@@ -1011,7 +1011,10 @@ function checkProgress(){
   var cur=posH[posH.length-1];
   if(hook){
     var d=hookP?Math.hypot(cur[1]-hookP[0],cur[2]-hookP[1]):0;
-    if(d>=HK_FREE_M||n-hookT>HK_MAX_S*1000)hookOff();else if(typeof refresh==='function')refresh();
+    var still=false;                                                 // nach dem Zurueckfahren steht das Auto: alter Haken darf nicht festhalten
+    if(!lastBack&&lastBackEnd>hookT&&n-lastBackEnd>2500){var o2=posH.filter(function(p){return p[0]>=n-2500});
+      if(o2.length>=3&&o2[0][0]<=n-2200&&Math.hypot(cur[1]-o2[0][1],cur[2]-o2[0][2])<0.05)still=true}
+    if(d>=HK_FREE_M||n-hookT>HK_MAX_S*1000||still)hookOff();else if(typeof refresh==='function')refresh();
     return}
   var g=gasFrac(HK_STILL_S);
   if(g>=0.8){var o=posH.filter(function(p){return p[0]>=n-HK_STILL_S*1000});
@@ -1028,6 +1031,7 @@ function memUpdate(r){
   if(r.kind=='zl'||r.kind=='zr'){lastBackKind=r.kind;lastBackT=hkNow()}
   else if(r.kind=='vor')lastFwd=r.angle;
   if(lastBack&&!back&&hook){hookAvoid=(lastBackKind=='zl')?-1:1;syncMem()}   // Rueckwaertsfahrt beendet: naechstes Mal andere Seite
+  if(lastBack&&!back)lastBackEnd=hkNow();
   lastBack=back;
 }
 // ---------------- Auto lenken (sendet nur bei "Lenken: AN") ----------------
@@ -1925,7 +1929,8 @@ def make_handler(engine, trainer, own, mapper, atlas):
             free = free_sets(img)
             tk = teacher_class(free, goal, None, rev, avoid)
             tkind, tang = action_of(tk)
-            out = {"teacher": tang, "teacher_kind": tkind, "own": own.count()}
+            pk, pang = action_of(teacher_class(free, goal, None, 0, 0))     # Lehrer ohne Haken/Merkzettel (fuer den Live-Rueckfall)
+            out = {"teacher": tang, "teacher_kind": tkind, "plain": pang, "plain_kind": pk, "own": own.count()}
             if saved:
                 sk = own.find(img, goal, rev, avoid)
                 if sk is not None:
